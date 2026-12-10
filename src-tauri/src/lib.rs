@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager};
 
 mod rpc;
 mod telemetry;
+mod overlay;
 
 // This prevents the app from spamming the game while it's trying to close
 static GAME_CLOSING: LazyLock<AtomicBool> = LazyLock::new(|| AtomicBool::new(false));
@@ -136,9 +137,18 @@ pub fn run() {
             rpc::init_discord_rpc,
             rpc::set_discord_rpc,
             rpc::clear_discord_rpc,
-            show_desktop_notification
+            show_desktop_notification,
+            overlay::set_overlay_active_state,
+            overlay::set_overlay_edit_mode_state,
+            overlay::set_overlay_toggle_hotkey,
+            overlay::set_overlay_hotkey_recording,
+            overlay::get_overlay_system_state,
+            overlay::get_mp_launcher
         ])
         .setup(|app| {
+            // Start game window tracker and overlay controller
+            overlay::start_overlay_sync_task(app.handle().clone());
+
             // Track an event immediately on startup to verify Rust connection
             let _ = app.track_event("rust_backend_started", None);
 

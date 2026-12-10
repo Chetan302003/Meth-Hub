@@ -6,8 +6,10 @@ import { GlassCard } from '@/components/layout/GlassCard';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { MarkdownEditor } from '@/components/ui/MarkdownEditor';
+import { MarkdownView } from '@/components/ui/MarkdownView';
 import { Label } from '@/components/ui/label';
-import { 
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -23,11 +25,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
-import { 
-  Megaphone, 
-  Plus, 
-  Edit, 
-  Trash2, 
+import {
+  Megaphone,
+  Plus,
+  Edit,
+  Trash2,
   Loader2,
   AlertTriangle,
   Bell,
@@ -55,7 +57,7 @@ export default function Announcements() {
     priority: 'normal' as 'low' | 'normal' | 'high' | 'urgent',
   });
   const [actionLoading, setActionLoading] = useState(false);
-  
+
   const { user, hasRole } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -208,7 +210,7 @@ export default function Announcements() {
             <h1 className="text-3xl font-bold gradient-text">Announcements</h1>
             <p className="text-muted-foreground mt-1">Create and manage announcements for all users</p>
           </div>
-          <Button onClick={() => setShowCreateDialog(true)} className="rounded-full neon-glow gap-2">
+          <Button onClick={() => setShowCreateDialog(true)} className="rounded-full neon gap-2">
             <Plus size={18} />
             New Announcement
           </Button>
@@ -227,16 +229,15 @@ export default function Announcements() {
         ) : (
           <div className="space-y-4">
             {announcements.map((announcement) => (
-              <GlassCard 
-                key={announcement.id} 
+              <GlassCard
+                key={announcement.id}
                 className={`border ${priorityColors[announcement.priority]} ${!announcement.is_active ? 'opacity-50' : ''}`}
               >
                 <div className="flex items-start gap-4">
-                  <div className={`p-2 rounded-full shrink-0 ${
-                    announcement.priority === 'urgent' ? 'bg-destructive/20 text-destructive' :
+                  <div className={`p-2 rounded-full shrink-0 ${announcement.priority === 'urgent' ? 'bg-destructive/20 text-destructive' :
                     announcement.priority === 'high' ? 'bg-warning/20 text-warning' :
-                    'bg-primary/20 text-primary'
-                  }`}>
+                      'bg-primary/20 text-primary'
+                    }`}>
                     <Megaphone size={20} />
                   </div>
                   <div className="flex-1 min-w-0">
@@ -251,7 +252,9 @@ export default function Announcements() {
                         </span>
                       )}
                     </div>
-                    <p className="text-muted-foreground mt-2 whitespace-pre-wrap">{announcement.content}</p>
+                    <div className="mt-2 text-sm">
+                      <MarkdownView content={announcement.content} />
+                    </div>
                     <div className="flex items-center gap-4 mt-3 text-xs text-muted-foreground">
                       <span className="flex items-center gap-1">
                         <Calendar size={12} />
@@ -305,7 +308,7 @@ export default function Announcements() {
               {editingAnnouncement ? 'Update the announcement details.' : 'Create a new announcement visible to all users.'}
             </DialogDescription>
           </DialogHeader>
-          
+
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="title">Title</Label>
@@ -317,19 +320,18 @@ export default function Announcements() {
                 className="glass-input"
               />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="content">Content</Label>
-              <Textarea
+              <MarkdownEditor
                 id="content"
                 value={form.content}
-                onChange={(e) => setForm(prev => ({ ...prev, content: e.target.value }))}
-                placeholder="Write your announcement here..."
-                rows={4}
-                className="glass-input resize-none"
+                onChange={(val) => setForm(prev => ({ ...prev, content: val }))}
+                placeholder="Write your announcement here (Markdown, Bold, Italic, Underline supported)..."
+                minHeight="140px"
               />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="priority">Priority</Label>
               <Select value={form.priority} onValueChange={(v: any) => setForm(prev => ({ ...prev, priority: v }))}>
@@ -345,7 +347,7 @@ export default function Announcements() {
               </Select>
             </div>
           </div>
-          
+
           <DialogFooter>
             <Button variant="outline" onClick={() => {
               setShowCreateDialog(false);
@@ -354,10 +356,10 @@ export default function Announcements() {
             }}>
               Cancel
             </Button>
-            <Button 
-              onClick={editingAnnouncement ? handleUpdate : handleCreate} 
+            <Button
+              onClick={editingAnnouncement ? handleUpdate : handleCreate}
               disabled={actionLoading}
-              className="neon-glow"
+              className="neon"
             >
               {actionLoading && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
               {editingAnnouncement ? 'Update' : 'Create'}

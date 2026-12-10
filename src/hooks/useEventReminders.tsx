@@ -13,7 +13,7 @@ interface CalendarEvent {
   startTime: string;
   departure: string;
   arrival: string;
-  type: 'tmp' | 'vtc';
+  type: 'tmp' | 'vtc' | 'trucklinemp';
   url?: string;
 }
 
@@ -207,7 +207,12 @@ export function useEventReminders() {
         if (minutesUntil <= threshold && minutesUntil > threshold - 1) {
           const emoji = threshold === 1 ? '🎉' : threshold === 5 ? '🔔' : threshold === 15 ? '⚠️' : '🚛';
           const urgency = threshold === 1 ? 'NOW!' : `in ${threshold} minutes!`;
-          const typeLabel = event.type === 'tmp' ? 'TMP Event' : 'VTC Convoy';
+          const typeLabel =
+            event.type === 'tmp'
+              ? 'TMP Event'
+              : event.type === 'trucklinemp'
+                ? 'TrucklineMP Event'
+                : 'VTC Convoy';
           
           showNotification(
             `${emoji} ${typeLabel} ${urgency}`,

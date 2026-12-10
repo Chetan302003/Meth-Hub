@@ -1,6 +1,10 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '@/hooks/useAuth';
-import { useTruckersMP, TMPEvent, TMPServer } from '@/hooks/useTruckersMP';
+import { useTruckersMP, mapTruckersMPEvent } from '@/hooks/useTruckersMP';
+import { useTrucklineMP } from '@/hooks/useTrucklineMP';
+import { useVtcConfig } from '@/hooks/useVtcConfig';
+import { Switch } from '@/components/ui/switch';
+import { UnifiedEvent, VtcPlatformConfig } from '@/types/events';
 import { supabase } from '@/integrations/supabase/client';
 import { GlassCard, StatCard } from '@/components/layout/GlassCard';
 import { Button } from '@/components/ui/button';
@@ -10,7 +14,9 @@ import { useToast } from '@/hooks/use-toast';
 import { useAutoUpdater } from '@/hooks/useAutoUpdater';
 import { isTauri } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
+import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { Textarea } from '@/components/ui/textarea';
+import { MarkdownEditor } from '@/components/ui/MarkdownEditor';
 import { PlayerStats } from '@/components/developer/PlayerStats';
 import * as Sentry from '@sentry/react';
 import { trackEvent } from '@/lib/aptabase';
@@ -27,13 +33,12 @@ import {
   Loader2,
   Rocket,
   Globe,
-  Wifi,
-  WifiOff,
   Calendar,
   MapPin,
   RefreshCw,
   Trash2,
-  Bell
+  Bell,
+  ExternalLink
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -60,13 +65,20 @@ export default function DeveloperPanel() {
     auth: { status: 'checking' },
     edgeFunctions: { status: 'checking' },
   });
-  const [tmpEvents, setTmpEvents] = useState<TMPEvent[]>([]);
-  const [tmpServers, setTmpServers] = useState<TMPServer[]>([]);
-  const [tmpLoading, setTmpLoading] = useState(false);
+  const [tmpEvents, setTmpEvents] = useState<UnifiedEvent[] | null>(null);
+  const [tlmpEvents, setTlmpEvents] = useState<UnifiedEvent[] | null>(null);
+  const [fetchingPlatform, setFetchingPlatform] = useState<'truckersmp' | 'trucklinemp' | null>(null);
 
   const { user, hasRole } = useAuth();
-  const { getEvents, getServers } = useTruckersMP();
+  const { getEvents, getVTCEvents: getTmpVtcEvents } = useTruckersMP();
+  const { getVTCEvents: getTlmpVtcEvents } = useTrucklineMP();
+  const { config: vtcConfig, updateVtcConfig, isUpdating: savingVtcConfig } = useVtcConfig();
+  const [vtcForm, setVtcForm] = useState<VtcPlatformConfig>(vtcConfig);
   const { toast } = useToast();
+
+  useEffect(() => {
+    setVtcForm(vtcConfig);
+  }, [vtcConfig]);
   const { isChecking, checkForUpdates } = useAutoUpdater();
   const [isDesktop, setIsDesktop] = useState(false);
 
@@ -143,32 +155,94 @@ export default function DeveloperPanel() {
       setSystemHealth(prev => ({ ...prev, auth: { status: 'error' } }));
     }
 
-    // Check edge functions
+    // Check edge functions via active manage-user endpoint
     try {
-      const { data, error } = await supabase.functions.invoke('tmp-servers', {});
+      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+      const fetcher = isTauri() ? tauriFetch : fetch;
+      const res = await fetcher(`${supabaseUrl}/functions/v1/manage-user`, { method: 'OPTIONS' });
       setSystemHealth(prev => ({
         ...prev,
-        edgeFunctions: { status: error ? 'error' : 'ready' }
+        edgeFunctions: { status: res.ok ? 'ready' : 'error' }
       }));
     } catch {
       setSystemHealth(prev => ({ ...prev, edgeFunctions: { status: 'error' } }));
     }
   };
 
-  const fetchTMPData = async () => {
-    setTmpLoading(true);
+  const fetchTruckersMPEvents = async (vtcId: string): Promise<UnifiedEvent[]> => {
+    const [attendingRes, hostedRes] = await Promise.allSettled([
+      getEvents(vtcId),
+      getTmpVtcEvents(vtcId),
+    ]);
+    const attending =
+      attendingRes.status === 'fulfilled'
+        ? attendingRes.value.map((e) => mapTruckersMPEvent(e, 'vtc_attending'))
+        : [];
+    const hosted =
+      hostedRes.status === 'fulfilled'
+        ? hostedRes.value.map((e) => mapTruckersMPEvent(e, 'vtc_hosted'))
+        : [];
+    return [...hosted, ...attending].sort(
+      (a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime()
+    );
+  };
+
+  const fetchSinglePlatform = async (platform: 'truckersmp' | 'trucklinemp') => {
+    const vtcId =
+      platform === 'truckersmp'
+        ? vtcForm.truckersmp.vtcId.trim()
+        : vtcForm.trucklinemp.vtcId.trim();
+
+    if (!vtcId) {
+      toast({
+        variant: 'destructive',
+        title: 'Missing VTC ID',
+        description: `Enter a ${platform === 'truckersmp' ? 'TruckersMP' : 'TrucklineMP'} VTC ID first.`,
+      });
+      return;
+    }
+
+    setFetchingPlatform(platform);
     try {
-      const [events, servers] = await Promise.all([
-        getEvents(),
-        getServers(),
-      ]);
-      setTmpEvents(events);
-      setTmpServers(servers);
-      toast({ title: 'TMP Data Loaded', description: `${events.length} events, ${servers.length} servers` });
-    } catch (error) {
-      toast({ variant: 'destructive', title: 'Error', description: 'Failed to fetch TruckersMP data' });
+      if (platform === 'truckersmp') {
+        const events = await fetchTruckersMPEvents(vtcId);
+        setTmpEvents(events);
+        toast({
+          title: 'TruckersMP Data Loaded',
+          description: `Fetched ${events.length} events for VTC ${vtcId}.`,
+        });
+      } else {
+        const events = await getTlmpVtcEvents(vtcId);
+        setTlmpEvents(events);
+        toast({
+          title: 'TrucklineMP Data Loaded',
+          description: `Fetched ${events.length} events for VTC ${vtcId}.`,
+        });
+      }
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: 'Fetch Failed',
+        description: `Could not load ${platform === 'truckersmp' ? 'TruckersMP' : 'TrucklineMP'} events.`,
+      });
     } finally {
-      setTmpLoading(false);
+      setFetchingPlatform(null);
+    }
+  };
+
+  const handleSaveVtcConfig = async () => {
+    try {
+      await updateVtcConfig(vtcForm);
+      toast({
+        title: 'VTC Configuration Saved',
+        description: 'Events & Calendar updated with the new TruckersMP / TrucklineMP VTC IDs.',
+      });
+    } catch (error: any) {
+      toast({
+        variant: 'destructive',
+        title: 'Failed to Save VTC Config',
+        description: error?.message || 'Check app_settings permissions.',
+      });
     }
   };
 
@@ -273,9 +347,6 @@ export default function DeveloperPanel() {
     );
   }
 
-  const onlineServers = tmpServers.filter(s => s.online);
-  const totalPlayers = tmpServers.reduce((sum, s) => sum + s.players, 0);
-
   return (
     <>
       <div className="space-y-8">
@@ -358,15 +429,15 @@ export default function DeveloperPanel() {
               </div>
               <div className="space-y-2">
                 <Label htmlFor="releaseNotes">Release Notes (Markdown)</Label>
-                <Textarea
+                <MarkdownEditor
                   id="releaseNotes"
-                  placeholder="What's new in this version?"
+                  placeholder="What's new in this version? Use toolbar or shortcuts (Ctrl+B, Ctrl+I, Ctrl+U)..."
                   value={releaseNotes}
-                  onChange={(e) => setReleaseNotes(e.target.value)}
-                  className="glass-input min-h-[100px] text-sm"
+                  onChange={setReleaseNotes}
+                  minHeight="140px"
                 />
                 <p className="text-xs text-muted-foreground">
-                  Format: X.Y.Z. Users will see release notes on next login. Markdown supported.
+                  Format: X.Y.Z. Users will see release notes on next login. Markdown, bold, italic &amp; underline supported.
                 </p>
               </div>
               <Button
@@ -492,100 +563,204 @@ export default function DeveloperPanel() {
           </div>
         </GlassCard>
 
-        {/* TruckersMP API Integration */}
-        <GlassCard>
+        {/* Runtime VTC Platform Configuration */}
+        <GlassCard className="mb-8">
           <div className="flex items-center justify-between mb-6">
             <div className="flex items-center gap-4">
               <div className="p-3 rounded-full bg-primary/20 text-primary">
                 <Globe size={24} />
               </div>
               <div>
-                <h3 className="text-lg font-semibold">TruckersMP API Integration</h3>
-                <p className="text-sm text-muted-foreground">Live data from TruckersMP servers</p>
+                <h3 className="text-lg font-semibold">VTC Platform Configuration</h3>
+                <p className="text-sm text-muted-foreground">
+                  Change TruckersMP & TrucklineMP VTC IDs at runtime (persisted in Supabase app_settings)
+                </p>
               </div>
             </div>
-            <Button onClick={fetchTMPData} disabled={tmpLoading} variant="outline" className="rounded-full">
-              {tmpLoading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <RefreshCw size={16} className="mr-2" />}
-              Fetch Data
+            <Button onClick={handleSaveVtcConfig} disabled={savingVtcConfig} className="rounded-full">
+              {savingVtcConfig && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
+              Save VTC Config
             </Button>
           </div>
 
-          {tmpServers.length > 0 && (
-            <div className="space-y-6">
-              {/* Server Stats */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div className="p-4 rounded-xl bg-muted/30 text-center">
-                  <p className="text-2xl font-bold text-primary">{tmpServers.length}</p>
-                  <p className="text-sm text-muted-foreground">Total Servers</p>
-                </div>
-                <div className="p-4 rounded-xl bg-muted/30 text-center">
-                  <p className="text-2xl font-bold text-primary">{onlineServers.length}</p>
-                  <p className="text-sm text-muted-foreground">Online</p>
-                </div>
-                <div className="p-4 rounded-xl bg-muted/30 text-center">
-                  <p className="text-2xl font-bold text-primary">{totalPlayers}</p>
-                  <p className="text-sm text-muted-foreground">Total Players</p>
-                </div>
-                <div className="p-4 rounded-xl bg-muted/30 text-center">
-                  <p className="text-2xl font-bold text-primary">{tmpEvents.length}</p>
-                  <p className="text-sm text-muted-foreground">Upcoming Events</p>
-                </div>
-              </div>
-
-              {/* Servers List */}
-              <div>
-                <h4 className="font-medium mb-3">Live Servers</h4>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-64 overflow-y-auto">
-                  {tmpServers.slice(0, 12).map(server => (
-                    <div key={server.id} className="flex items-center gap-3 p-3 rounded-xl bg-muted/20">
-                      {server.online ? (
-                        <Wifi className="text-primary" size={18} />
-                      ) : (
-                        <WifiOff className="text-destructive" size={18} />
-                      )}
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-sm truncate">{server.name}</p>
-                        <p className="text-xs text-muted-foreground">{server.players}/{server.maxplayers} players</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Upcoming Events */}
-              {tmpEvents.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="p-4 rounded-xl bg-muted/20 border border-border/40 space-y-4">
+              <div className="flex items-center justify-between">
                 <div>
-                  <h4 className="font-medium mb-3">Upcoming Events</h4>
-                  <div className="space-y-2 max-h-48 overflow-y-auto">
-                    {tmpEvents.slice(0, 5).map(event => (
-                      <div key={event.id} className="flex items-center gap-4 p-3 rounded-xl bg-muted/20">
+                  <h4 className="font-medium">TruckersMP</h4>
+                  <p className="text-xs text-muted-foreground">VTC Hosted & Attending Convoys</p>
+                </div>
+                <Switch
+                  checked={vtcForm.truckersmp.enabled}
+                  onCheckedChange={(checked) =>
+                    setVtcForm((prev) => ({
+                      ...prev,
+                      truckersmp: { ...prev.truckersmp, enabled: checked },
+                    }))
+                  }
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="dev-tmp-vtc-id">TruckersMP VTC ID</Label>
+                <Input
+                  id="dev-tmp-vtc-id"
+                  value={vtcForm.truckersmp.vtcId}
+                  onChange={(e) =>
+                    setVtcForm((prev) => ({
+                      ...prev,
+                      truckersmp: { ...prev.truckersmp, vtcId: e.target.value },
+                    }))
+                  }
+                  placeholder="76045"
+                  className="glass-input"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <a
+                  href={`https://api.truckersmp.com/v2/vtc/${encodeURIComponent(vtcForm.truckersmp.vtcId.trim() || '76045')}/events`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-blue-400 hover:underline inline-flex items-center gap-1 truncate max-w-[240px]"
+                  title="Open TruckersMP API endpoint"
+                >
+                  <ExternalLink size={12} className="shrink-0" />
+                  <span className="truncate">
+                    api.truckersmp.com/v2/vtc/{vtcForm.truckersmp.vtcId.trim() || '{id}'}/events
+                  </span>
+                </a>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={fetchingPlatform !== null || !vtcForm.truckersmp.vtcId.trim()}
+                  onClick={() => fetchSinglePlatform('truckersmp')}
+                  className="rounded-full h-8 text-xs"
+                >
+                  {fetchingPlatform === 'truckersmp' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                  ) : (
+                    <RefreshCw size={13} className="mr-1.5" />
+                  )}
+                  Fetch Data
+                </Button>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-muted/20 border border-border/40 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="font-medium">TrucklineMP</h4>
+                  <p className="text-xs text-muted-foreground">VTC Events API Feed</p>
+                </div>
+                <Switch
+                  checked={vtcForm.trucklinemp.enabled}
+                  onCheckedChange={(checked) =>
+                    setVtcForm((prev) => ({
+                      ...prev,
+                      trucklinemp: { ...prev.trucklinemp, enabled: checked },
+                    }))
+                  }
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="dev-tlmp-vtc-id">TrucklineMP VTC ID</Label>
+                <Input
+                  id="dev-tlmp-vtc-id"
+                  value={vtcForm.trucklinemp.vtcId}
+                  onChange={(e) =>
+                    setVtcForm((prev) => ({
+                      ...prev,
+                      trucklinemp: { ...prev.trucklinemp, vtcId: e.target.value },
+                    }))
+                  }
+                  placeholder="Enter TrucklineMP VTC ID"
+                  className="glass-input"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <a
+                  href={`https://api.trucklinemp.com/vtcs/${encodeURIComponent(vtcForm.trucklinemp.vtcId.trim() || '1')}/events`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-emerald-400 hover:underline inline-flex items-center gap-1 truncate max-w-[240px]"
+                  title="Open TrucklineMP API endpoint"
+                >
+                  <ExternalLink size={12} className="shrink-0" />
+                  <span className="truncate">
+                    api.trucklinemp.com/vtcs/{vtcForm.trucklinemp.vtcId.trim() || '{id}'}/events
+                  </span>
+                </a>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={fetchingPlatform !== null || !vtcForm.trucklinemp.vtcId.trim()}
+                  onClick={() => fetchSinglePlatform('trucklinemp')}
+                  className="rounded-full h-8 text-xs"
+                >
+                  {fetchingPlatform === 'trucklinemp' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                  ) : (
+                    <RefreshCw size={13} className="mr-1.5" />
+                  )}
+                  Fetch Data
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {(tmpEvents !== null || tlmpEvents !== null) && (
+            <div className="mt-6 pt-6 border-t border-border/40 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-medium text-sm">Fetched Events Preview</h4>
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  {tmpEvents !== null && (
+                    <span className="text-blue-400">TruckersMP: {tmpEvents.length}</span>
+                  )}
+                  {tlmpEvents !== null && (
+                    <span className="text-emerald-400">TrucklineMP: {tlmpEvents.length}</span>
+                  )}
+                </div>
+              </div>
+
+              {[...(tmpEvents || []), ...(tlmpEvents || [])].length > 0 ? (
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {[...(tmpEvents || []), ...(tlmpEvents || [])]
+                    .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime())
+                    .slice(0, 12)
+                    .map(event => (
+                      <div key={`${event.platform}-${event.id}`} className="flex items-center gap-4 p-3 rounded-xl bg-muted/20">
                         <Calendar className="text-primary shrink-0" size={18} />
                         <div className="flex-1 min-w-0">
-                          <p className="font-medium text-sm truncate">{event.name || 'Unknown'}</p>
-                          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                event.platform === 'trucklinemp'
+                                  ? 'bg-emerald-500/20 text-emerald-400'
+                                  : 'bg-blue-500/20 text-blue-400'
+                              }`}
+                            >
+                              {event.platform === 'trucklinemp' ? 'TLMP' : 'TMP'}
+                            </span>
+                            <p className="font-medium text-sm truncate">{event.title}</p>
+                          </div>
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
                             <MapPin size={12} />
-                            <span>{event.departure?.city || '?'} → {event.arrive?.city || '?'}</span>
+                            <span>{event.departureCity} → {event.arrivalCity}</span>
                           </div>
                         </div>
-                        <div className="text-right">
-                          <p className="text-xs text-primary">{event.startAt ? format(new Date(event.startAt), 'MMM dd') : 'TBA'}</p>
-                          <p className="text-xs text-muted-foreground">{event.attendances?.confirmed || 0} confirmed</p>
+                        <div className="text-right shrink-0">
+                          <p className="text-xs text-primary">{event.startTime ? format(new Date(event.startTime), 'MMM dd') : 'TBA'}</p>
+                          <p className="text-xs text-muted-foreground">{event.participantCount} confirmed</p>
                         </div>
                       </div>
                     ))}
-                  </div>
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-muted/20 text-center text-sm text-muted-foreground">
+                  No events returned for that VTC ID.
                 </div>
               )}
-            </div>
-          )}
-
-          {tmpServers.length === 0 && !tmpLoading && (
-            <div className="p-6 rounded-xl border border-dashed border-border/50 text-center">
-              <Code size={48} className="mx-auto mb-4 text-muted-foreground opacity-50" />
-              <p className="text-muted-foreground mb-2">Click "Fetch Data" to load TruckersMP data</p>
-              <p className="text-sm text-muted-foreground">
-                This will fetch live server status and upcoming events from the TruckersMP API.
-              </p>
             </div>
           )}
         </GlassCard>

@@ -5,8 +5,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Rocket, Clock } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { MarkdownView } from '@/components/ui/MarkdownView';
 
 export function UpdateAnnouncementModal() {
   const [open, setOpen] = useState(false);
@@ -94,10 +93,8 @@ export function UpdateAnnouncementModal() {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="p-6 overflow-y-auto flex-1 prose prose-invert prose-p:text-muted-foreground prose-headings:text-foreground prose-a:text-primary hover:prose-a:text-primary/80 prose-strong:text-foreground max-w-none custom-scrollbar">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-            {releaseNotes}
-          </ReactMarkdown>
+        <div className="p-6 overflow-y-auto flex-1 max-w-none custom-scrollbar">
+          <MarkdownView content={releaseNotes} />
         </div>
 
         <DialogFooter className="p-6 border-t border-border/50 bg-muted/20 shrink-0 flex items-center justify-between sm:justify-between">

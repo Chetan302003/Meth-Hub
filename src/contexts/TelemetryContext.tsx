@@ -20,6 +20,12 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
   const isSavingRef = useRef(false);
   const lastSyncedJobId = useRef<string | null>(null);
   const lastWebhookSentId = useRef<string | null>(null);
+  const syncedJobSignatures = useRef<Map<string, number>>(new Map());
+  const telemetryDataRef = useRef(telemetry.data);
+
+  useEffect(() => {
+    telemetryDataRef.current = telemetry.data;
+  }, [telemetry.data]);
 
   useEffect(() => {
     const autoSync = async () => {
@@ -32,9 +38,21 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
+        const now = Date.now();
+        const jobSig = `${jobData.origin_city}_${jobData.destination_city}_${jobData.cargo_type}_${jobData.status}_${Math.round(jobData.planned_distance_km)}`;
+        const lastSigTime = syncedJobSignatures.current.get(jobSig) || 0;
+
+        if (syncedJobSignatures.current.has(jobData.job_id) || (lastSigTime > 0 && (now - lastSigTime) < 120_000)) {
+          console.warn(' Titan Omega: Duplicate job save rejected:', jobData.job_id, jobSig);
+          isSavingRef.current = false;
+          return;
+        }
+
         try {
           console.log(' Titan Omega: Finalizing Sync for Job:', jobData.job_id, 'Status:', jobData.status);
           lastSyncedJobId.current = jobData.job_id;
+          syncedJobSignatures.current.set(jobData.job_id, now);
+          syncedJobSignatures.current.set(jobSig, now);
 
           // Sentry: Capture diagnostic snapshot when a delivered job logs with 0 distance
           if (jobData.distance_km === 0 && jobData.status === 'delivered') {
@@ -55,10 +73,10 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
                 startOdometer: logger.startOdometer,
                 stickyPlannedDistance: logger.stickyPlannedDistance,
                 pendingJob: logger.pendingJob,
-                liveOdometer: telemetry.data?.truck?.dash?.odometer,
-                liveJobActive: telemetry.data?.job?.active,
-                liveJobDistanceKm: telemetry.data?.job?.distanceKm,
-                liveNavDistance: telemetry.data?.truck?.navigation?.distance,
+                liveOdometer: telemetryDataRef.current?.truck?.dash?.odometer,
+                liveJobActive: telemetryDataRef.current?.job?.active,
+                liveJobDistanceKm: telemetryDataRef.current?.job?.distanceKm,
+                liveNavDistance: telemetryDataRef.current?.truck?.navigation?.distance,
                 gameConnected: telemetry.connected,
               }
             });
@@ -131,7 +149,7 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
               destination_city: jobData.destination_city,
               cargo_type: jobData.cargo_type,
               cargo_weight: jobData.cargo_weight,
-              truck_name: `${telemetry.data?.truck?.brand || jobData.truck_name} ${telemetry.data?.truck?.name || ''}`.trim(),
+              truck_name: `${telemetryDataRef.current?.truck?.brand || jobData.truck_name} ${telemetryDataRef.current?.truck?.name || ''}`.trim(),
               planned_distance_km: jobData.planned_distance_km,
               started_at: jobData.started_at,
               duration_seconds: jobData.duration_seconds,
@@ -161,7 +179,7 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
       }
     };
     autoSync();
-  }, [logger.isLogging, user, isApproved, logger.prepareJobData, telemetry.data, saveJobLocally, syncJobsToSupabase, queryClient]);
+  }, [logger.isLogging, user, isApproved, logger.prepareJobData, saveJobLocally, syncJobsToSupabase, queryClient]);
 
   return (
     <TelemetryContext.Provider value={{ telemetry, logger }}>

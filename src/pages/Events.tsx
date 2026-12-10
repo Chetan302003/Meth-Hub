@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { GlassCard } from '@/components/layout/GlassCard';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -9,9 +9,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/hooks/useAuth';
-import { useTruckersMP, TMPEvent } from '@/hooks/useTruckersMP';
+import { useCombinedEventsQuery } from '@/hooks/useCombinedEvents';
 import { supabase } from '@/integrations/supabase/client';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { format, formatDistanceToNow, parseISO, isFuture } from 'date-fns';
 import {
@@ -27,7 +27,6 @@ import {
   CheckCircle,
   HelpCircle,
   Server,
-  Gamepad2,
   Route,
   Flag,
   Edit,
@@ -37,43 +36,51 @@ import {
   BellRing,
   Send
 } from 'lucide-react';
-import { isTauri, sendNativeNotification } from '@/lib/tauri';
+import { sendNativeNotification } from '@/lib/tauri';
+import { EventPlatform, UnifiedEvent } from '@/types/events';
 
-interface VTCEvent {
-  id: string;
-  title: string;
-  description: string | null;
-  event_type: string;
-  game: string;
-  departure_city: string;
-  departure_location: string | null;
-  arrival_city: string;
-  arrival_location: string | null;
-  start_time: string;
-  meetup_time: string | null;
-  server_name: string | null;
-  required_dlcs: string[] | null;
-  max_participants: number | null;
-  banner_url: string | null;
-  route_url: string | null;
-  status: string;
-  created_by: string | null;
-  created_at: string;
-  participant_count?: number;
-  is_participating?: boolean;
+type PlatformFilter = 'all' | EventPlatform;
+
+function PlatformBadge({ platform }: { platform: EventPlatform }) {
+  if (platform === 'truckersmp') {
+    return (
+      <Badge variant="outline" className="bg-blue-500/20 text-blue-400 border-blue-500/40 gap-1">
+        <Globe size={11} />
+        TruckersMP
+      </Badge>
+    );
+  }
+  if (platform === 'trucklinemp') {
+    return (
+      <Badge variant="outline" className="bg-emerald-500/20 text-emerald-400 border-emerald-500/40 gap-1">
+        <Globe size={11} />
+        TrucklineMP
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="bg-primary/20 text-primary border-primary/40 gap-1">
+      <Truck size={11} />
+      VTC
+    </Badge>
+  );
 }
 
 export default function Events() {
   const { user, profile, isStaff } = useAuth();
-  const { getEvents, getVTCEvents, getServers, loading: tmpLoading } = useTruckersMP();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState('vtc');
-  const [showCreateDialog, setShowCreateDialog] = useState(false);
-  const [editingEvent, setEditingEvent] = useState<VTCEvent | null>(null);
-  const [tmpEventCount, setTmpEventCount] = useState(10);
+  const { data: eventsData, isLoading: loading, isFetching: fetchingEvents } = useCombinedEventsQuery();
 
-  // Form state
+  const vtcEvents = eventsData?.vtcEvents || [];
+  const networkEvents = eventsData?.networkEvents || [];
+
+  const [activeTab, setActiveTab] = useState('vtc');
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('all');
+  const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<UnifiedEvent | null>(null);
+  const [networkEventCount, setNetworkEventCount] = useState(10);
+
   const [formData, setFormData] = useState({
     title: '',
     description: '',
@@ -91,74 +98,9 @@ export default function Events() {
     route_url: ''
   });
 
-  // TMP Events (cached 2 min)
-  const { data: tmpEvents = [] } = useQuery<TMPEvent[]>({
-    queryKey: ['eventsTmpEvents'],
-    queryFn: async () => {
-      const events = await getEvents();
-      if (Array.isArray(events)) return events;
-      if (events && typeof events === 'object' && 'response' in events) return (events as any).response || [];
-      return [];
-    },
-    staleTime: 120_000,
-  });
-
-  // Servers (cached 5 min)
-  const { data: servers = [] } = useQuery<any[]>({
-    queryKey: ['eventsServers'],
-    queryFn: () => getServers(),
-    staleTime: 300_000,
-  });
-
-  // VTC Events (cached 60s)
-  const { data: vtcEvents = [], isLoading: loading } = useQuery<VTCEvent[]>({
-    queryKey: ['eventsVtcEvents'],
-    queryFn: async () => {
-      const [supabaseResponse, tmpVtcEventsData] = await Promise.all([
-        supabase.from('vtc_events').select('*').order('start_time', { ascending: true }),
-        getVTCEvents().catch(() => [])
-      ]);
-      const safeData = supabaseResponse.data || [];
-      const supabaseEvents = safeData.map((event) => ({
-        ...event,
-        start_time: event.start_time || new Date().toISOString(),
-        participant_count: 0,
-        is_participating: false
-      }));
-      const externalVtcEvents = (tmpVtcEventsData || []).map((event: any) => {
-        const formattedStartTime = (event.startAt || event.start_at || new Date().toISOString()).replace(' ', 'T');
-        return {
-          id: `tmp-vtc-${event.id}`,
-          title: event.name || 'Unknown Event',
-          description: event.description || '',
-          event_type: event.event_type?.key || 'convoy',
-          game: event.game || 'ETS2',
-          departure_city: event.departure?.city || 'Unknown',
-          departure_location: event.departure?.location || '',
-          arrival_city: event.arrive?.city || 'Unknown',
-          arrival_location: event.arrive?.location || '',
-          start_time: formattedStartTime,
-          meetup_time: event.meetupAt?.replace(' ', 'T') || '',
-          server_name: event.server?.name || null,
-          required_dlcs: null,
-          max_participants: null,
-          banner_url: event.banner || null,
-          route_url: event.url ? `https://truckersmp.com${event.url}` : null,
-          status: new Date(formattedStartTime) > new Date() ? 'upcoming' : 'completed',
-          created_by: event.user?.username || null,
-          created_at: event.created_at?.replace(' ', 'T') || new Date().toISOString(),
-          participant_count: event.attendances?.confirmed || 0,
-          is_participating: false
-        };
-      });
-      return [...supabaseEvents, ...externalVtcEvents].sort(
-        (a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime()
-      ) as VTCEvent[];
-    },
-    staleTime: 60_000,
-  });
-
-  const invalidateVtcEvents = () => queryClient.invalidateQueries({ queryKey: ['eventsVtcEvents'] });
+  const invalidateEvents = () => {
+    queryClient.invalidateQueries({ queryKey: ['combinedEvents'] });
+  };
 
   const handleCreateEvent = async () => {
     if (!formData.title || !formData.departure_city || !formData.arrival_city || !formData.start_time) {
@@ -172,9 +114,7 @@ export default function Events() {
       created_by: user?.id
     };
 
-    const { error } = await supabase
-      .from('vtc_events')
-      .insert(eventData);
+    const { error } = await supabase.from('vtc_events').insert(eventData);
 
     if (error) {
       toast.error('Failed to create event');
@@ -185,7 +125,7 @@ export default function Events() {
     toast.success('Event created successfully');
     setShowCreateDialog(false);
     resetForm();
-    invalidateVtcEvents();
+    invalidateEvents();
   };
 
   const handleUpdateEvent = async () => {
@@ -210,14 +150,11 @@ export default function Events() {
     toast.success('Event updated successfully');
     setEditingEvent(null);
     resetForm();
-    invalidateVtcEvents();
+    invalidateEvents();
   };
 
   const handleDeleteEvent = async (eventId: string) => {
-    const { error } = await supabase
-      .from('vtc_events')
-      .delete()
-      .eq('id', eventId);
+    const { error } = await supabase.from('vtc_events').delete().eq('id', eventId);
 
     if (error) {
       toast.error('Failed to delete event');
@@ -225,7 +162,7 @@ export default function Events() {
     }
 
     toast.success('Event deleted');
-    invalidateVtcEvents();
+    invalidateEvents();
   };
 
   const handleRSVP = async (eventId: string, isParticipating: boolean) => {
@@ -252,10 +189,10 @@ export default function Events() {
         toast.error('Failed to RSVP');
         return;
       }
-      toast.success('You\'re signed up for this event!');
+      toast.success("You're signed up for this event!");
     }
 
-    invalidateVtcEvents();
+    invalidateEvents();
   };
 
   const resetForm = () => {
@@ -277,33 +214,28 @@ export default function Events() {
     });
   };
 
-  const openEditDialog = (event: VTCEvent) => {
-    // 1. Create a helper that handles ANY data type safely
+  const openEditDialog = (event: UnifiedEvent) => {
     const formatForInput = (val: any) => {
       if (!val) return '';
-      const str = String(val); // Force to string (handles Date objects or Numbers)
-      return str.length >= 16 ? str.slice(0, 16) : str; // Only slice if long enough
+      const str = String(val);
+      return str.length >= 16 ? str.slice(0, 16) : str;
     };
-    {/*const safeSlice = (val: any) => {
-    if (!val) return '';
-    const str = String(val); // Force it to be a string
-    return str.includes('T') ? str.slice(0, 16) : str;
-  };*/}
+
     setFormData({
       title: event.title,
       description: event.description || '',
-      event_type: event.event_type,
+      event_type: event.eventType,
       game: event.game,
-      departure_city: event.departure_city,
-      departure_location: event.departure_location || '',
-      arrival_city: event.arrival_city,
-      arrival_location: event.arrival_location || '',
-      start_time: formatForInput(event.start_time),
-      meetup_time: formatForInput(event.meetup_time),
-      server_name: event.server_name || '',
-      max_participants: event.max_participants?.toString() || '',
-      banner_url: event.banner_url || '',
-      route_url: event.route_url || ''
+      departure_city: event.departureCity,
+      departure_location: event.departureLocation || '',
+      arrival_city: event.arrivalCity,
+      arrival_location: event.arrivalLocation || '',
+      start_time: formatForInput(event.startTime),
+      meetup_time: formatForInput(event.meetupTime),
+      server_name: event.serverName || '',
+      max_participants: event.maxParticipants?.toString() || '',
+      banner_url: event.bannerUrl || '',
+      route_url: event.externalUrl || ''
     });
     setEditingEvent(event);
   };
@@ -325,8 +257,19 @@ export default function Events() {
     return <Badge variant="outline" className="bg-orange-500/20 text-orange-400 border-orange-500/40">ATS</Badge>;
   };
 
-  const upcomingVTCEvents = vtcEvents.filter(e => isFuture(parseISO(e.start_time)) && e.status !== 'cancelled');
-  const pastVTCEvents = vtcEvents.filter(e => !isFuture(parseISO(e.start_time)) || e.status === 'cancelled');
+  const matchesPlatform = (ev: UnifiedEvent) =>
+    platformFilter === 'all' || ev.platform === platformFilter;
+
+  const filteredVTCEvents = vtcEvents.filter(matchesPlatform);
+  const upcomingVTCEvents = filteredVTCEvents.filter(
+    (e) => isFuture(parseISO(e.startTime)) && e.status !== 'cancelled'
+  );
+  const pastVTCEvents = filteredVTCEvents.filter(
+    (e) => !isFuture(parseISO(e.startTime)) || e.status === 'cancelled'
+  );
+
+  const filteredNetworkEvents = networkEvents.filter(matchesPlatform);
+  const isRefreshing = loading || fetchingEvents;
 
   return (
     <>
@@ -336,21 +279,19 @@ export default function Events() {
           <div>
             <h1 className="text-3xl font-bold gradient-text">Events</h1>
             <p className="text-muted-foreground mt-1">
-              Live TruckersMP events & VTC convoys
+              Live TruckersMP, TrucklineMP & VTC convoys
             </p>
           </div>
           <div className="flex gap-2">
             <Button
               variant="outline"
               onClick={() => {
-                queryClient.invalidateQueries({ queryKey: ['eventsVtcEvents'] });
-                queryClient.invalidateQueries({ queryKey: ['eventsTmpEvents'] });
-                queryClient.invalidateQueries({ queryKey: ['eventsServers'] });
+                queryClient.invalidateQueries({ queryKey: ['combinedEvents'] });
               }}
-              disabled={loading || tmpLoading}
+              disabled={isRefreshing}
               className="gap-2 rounded-full"
             >
-              <RefreshCw size={18} className={loading || tmpLoading ? 'animate-spin' : ''} />
+              <RefreshCw size={18} className={isRefreshing ? 'animate-spin' : ''} />
               Refresh
             </Button>
             {isStaff && (
@@ -377,48 +318,47 @@ export default function Events() {
           </div>
         </div>
 
-        {/* Server Status Bar */}
-        <GlassCard className="p-4">
-          <div className="flex items-center gap-4 overflow-x-auto pb-2">
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <Server size={16} className="text-primary" />
-              <span>Live Servers:</span>
-            </div>
-            {servers.slice(0, 6).map((server) => (
-              <div
-                key={server.id}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-muted/50 text-sm whitespace-nowrap"
-              >
-                <div className={`w-2 h-2 rounded-full ${server.online ? 'bg-primary' : 'bg-destructive'}`} />
-                <span className="font-medium">{server.shortname || server.name}</span>
-                <span className="text-muted-foreground">
-                  {server.players}/{server.maxplayers}
-                </span>
-              </div>
-            ))}
-          </div>
-        </GlassCard>
-
-        {/* Tabs */}
+        {/* Tabs + Platform Filter */}
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="grid w-full grid-cols-3 max-w-md">
-            <TabsTrigger value="vtc" className="gap-2">
-              <Truck size={16} />
-              VTC Events
-            </TabsTrigger>
-            <TabsTrigger value="tmp" className="gap-2">
-              <Globe size={16} />
-              TMP Events
-            </TabsTrigger>
-            <TabsTrigger value="servers" className="gap-2">
-              <Server size={16} />
-              Servers
-            </TabsTrigger>
-          </TabsList>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <TabsList className="grid w-full grid-cols-2 max-w-sm">
+              <TabsTrigger value="vtc" className="gap-2">
+                <Truck size={16} />
+                VTC Events
+              </TabsTrigger>
+              <TabsTrigger value="network" className="gap-2">
+                <Globe size={16} />
+                Attending
+              </TabsTrigger>
+            </TabsList>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+                {(['all', 'internal', 'truckersmp', 'trucklinemp'] as PlatformFilter[]).map((p) => {
+                  const label =
+                    p === 'all'
+                      ? 'All'
+                      : p === 'internal'
+                        ? 'Internal'
+                        : p === 'truckersmp'
+                          ? 'TruckersMP'
+                          : 'TrucklineMP';
+                  return (
+                    <Button
+                      key={p}
+                      size="sm"
+                      variant={platformFilter === p ? 'default' : 'outline'}
+                      onClick={() => setPlatformFilter(p)}
+                      className="rounded-full h-8 text-xs"
+                    >
+                      {label}
+                    </Button>
+                  );
+                })}
+              </div>
+          </div>
 
           {/* VTC Events Tab */}
           <TabsContent value="vtc" className="space-y-6 mt-6">
-            {/* Upcoming Events */}
             <div>
               <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
                 <Calendar size={20} className="text-primary" />
@@ -457,7 +397,6 @@ export default function Events() {
               )}
             </div>
 
-            {/* Past Events */}
             {pastVTCEvents.length > 0 && (
               <div>
                 <h2 className="text-xl font-semibold mb-4 flex items-center gap-2 text-muted-foreground">
@@ -484,22 +423,22 @@ export default function Events() {
             )}
           </TabsContent>
 
-          {/* TMP Events Tab */}
-          <TabsContent value="tmp" className="space-y-4 mt-6">
+          {/* Network Attending Events Tab (TruckersMP + TrucklineMP) */}
+          <TabsContent value="network" className="space-y-4 mt-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
               <h2 className="text-xl font-semibold flex items-center gap-2">
                 <Globe size={20} className="text-primary" />
-                TruckersMP Community Events
+                Partner & Attending Events
                 <Badge variant="outline" className="ml-2 font-mono">
-                  {Array.isArray(tmpEvents) ? Math.min(tmpEventCount, tmpEvents.length) : 0} / {Array.isArray(tmpEvents) ? tmpEvents.length : 0}
+                  {Math.min(networkEventCount, filteredNetworkEvents.length)} / {filteredNetworkEvents.length}
                 </Badge>
               </h2>
 
               <div className="flex items-center gap-3">
                 <Label className="text-sm text-muted-foreground whitespace-nowrap">Show events:</Label>
                 <Select
-                  value={tmpEventCount.toString()}
-                  onValueChange={(value) => setTmpEventCount(parseInt(value))}
+                  value={networkEventCount.toString()}
+                  onValueChange={(value) => setNetworkEventCount(parseInt(value))}
                 >
                   <SelectTrigger className="w-[110px]">
                     <SelectValue />
@@ -515,33 +454,20 @@ export default function Events() {
                 </Select>
               </div>
             </div>
-            {Array.isArray(tmpEvents) && tmpEvents.length > 0 ? (
+            {filteredNetworkEvents.length > 0 ? (
               <div className="grid gap-4">
-                {tmpEvents.slice(0, tmpEventCount).map((event) => (
-                  <TMPEventCard key={event.id} event={event} getGameBadge={getGameBadge} />
+                {filteredNetworkEvents.slice(0, networkEventCount).map((event) => (
+                  <NetworkEventCard key={event.id} event={event} getGameBadge={getGameBadge} />
                 ))}
               </div>
             ) : (
               <GlassCard className="p-8 text-center">
                 <Globe size={48} className="mx-auto text-muted-foreground mb-4" />
                 <p className="text-muted-foreground">
-                  {tmpLoading ? 'Loading events...' : 'No upcoming TMP events found'}
+                  {isRefreshing ? 'Loading events...' : 'No upcoming attending events found'}
                 </p>
               </GlassCard>
             )}
-          </TabsContent>
-
-          {/* Servers Tab */}
-          <TabsContent value="servers" className="space-y-4 mt-6">
-            <h2 className="text-xl font-semibold flex items-center gap-2 mb-4">
-              <Server size={20} className="text-primary" />
-              TruckersMP Servers
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {servers.map((server) => (
-                <ServerCard key={server.id} server={server} />
-              ))}
-            </div>
           </TabsContent>
         </Tabs>
 
@@ -564,7 +490,6 @@ export default function Events() {
   );
 }
 
-// Event Form Component
 function EventForm({
   formData,
   setFormData,
@@ -732,7 +657,6 @@ function EventForm({
   );
 }
 
-// VTC Event Card Component
 function VTCEventCard({
   event,
   isStaff,
@@ -744,24 +668,27 @@ function VTCEventCard({
   getEventStatusColor,
   isPast = false
 }: {
-  event: VTCEvent;
+  event: UnifiedEvent;
   isStaff: boolean;
   profile: any;
-  onEdit: (event: VTCEvent) => void;
+  onEdit: (event: UnifiedEvent) => void;
   onDelete: (id: string) => void;
   onRSVP: (id: string, isParticipating: boolean) => void;
   getGameBadge: (game: string) => React.ReactNode;
   getEventStatusColor: (status: string) => string;
   isPast?: boolean;
 }) {
+  const isInternal = event.platform === 'internal';
+  const externalLabel =
+    event.platform === 'trucklinemp' ? 'View on TrucklineMP' : 'View on TruckersMP';
+
   return (
     <GlassCard className="p-6">
       <div className="flex flex-col lg:flex-row gap-4">
-        {/* Event Image/Banner */}
-        {event.banner_url && (
+        {event.bannerUrl && (
           <div className="lg:w-48 h-32 lg:h-auto rounded-xl overflow-hidden bg-muted/50 flex-shrink-0">
             <img
-              src={event.banner_url}
+              src={event.bannerUrl}
               alt={event.title}
               className="w-full h-full object-cover"
             />
@@ -769,16 +696,16 @@ function VTCEventCard({
         )}
 
         <div className="flex-1 space-y-3">
-          {/* Header */}
           <div className="flex items-start justify-between gap-4">
             <div>
               <div className="flex items-center gap-2 flex-wrap mb-1">
+                <PlatformBadge platform={event.platform} />
                 {getGameBadge(event.game)}
                 <Badge variant="outline" className={getEventStatusColor(event.status)}>
                   {event.status}
                 </Badge>
                 <Badge variant="outline" className="capitalize">
-                  {event.event_type}
+                  {event.eventType}
                 </Badge>
               </div>
               <h3 className="text-xl font-semibold">{event.title}</h3>
@@ -792,9 +719,9 @@ function VTCEventCard({
                 onClick={async () => {
                   await sendNativeNotification(
                     `Reminder: ${event.title}`,
-                    `Event starts ${formatDistanceToNow(parseISO(event.start_time), { addSuffix: true })}`
+                    `Event starts ${formatDistanceToNow(parseISO(event.startTime), { addSuffix: true })}`
                   );
-                  toast.success("Desktop reminder set!");
+                  toast.success('Desktop reminder set!');
                 }}
               >
                 <BellRing size={16} className="text-muted-foreground hover:text-primary transition-colors" />
@@ -809,7 +736,7 @@ function VTCEventCard({
                       const channel = supabase.channel('aura-broadcasts');
                       const result = await channel.httpSend('event-alert', {
                         title: `🚛 MY HUB: ${event.title}`,
-                        body: `${event.departure_city} → ${event.arrival_city} — ${format(parseISO(event.start_time), 'MMM dd, HH:mm')}`,
+                        body: `${event.departureCity} → ${event.arrivalCity} — ${format(parseISO(event.startTime), 'MMM dd, HH:mm')}`,
                         url: '/events',
                         sentBy: profile?.username || 'Staff',
                       });
@@ -824,44 +751,45 @@ function VTCEventCard({
                   >
                     <Send size={16} className="text-blue-400" />
                   </Button>
-                  <Button variant="ghost" size="icon" onClick={() => onEdit(event)}>
-                    <Edit size={16} />
-                  </Button>
-                  <Button variant="ghost" size="icon" onClick={() => onDelete(event.id)}>
-                    <Trash2 size={16} className="text-destructive" />
-                  </Button>
+                  {isInternal && (
+                    <>
+                      <Button variant="ghost" size="icon" onClick={() => onEdit(event)}>
+                        <Edit size={16} />
+                      </Button>
+                      <Button variant="ghost" size="icon" onClick={() => onDelete(event.id)}>
+                        <Trash2 size={16} className="text-destructive" />
+                      </Button>
+                    </>
+                  )}
                 </>
               )}
             </div>
           </div>
 
-          {/* Route */}
           <div className="flex items-center gap-2 text-sm">
             <MapPin size={16} className="text-primary" />
-            <span className="font-medium">{event.departure_city}</span>
+            <span className="font-medium">{event.departureCity}</span>
             <Route size={14} className="text-muted-foreground" />
             <Flag size={16} className="text-primary" />
-            <span className="font-medium">{event.arrival_city}</span>
+            <span className="font-medium">{event.arrivalCity}</span>
           </div>
 
-          {/* Time */}
           <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
             <div className="flex items-center gap-2">
               <Calendar size={16} />
-              <span>{format(parseISO(event.start_time), 'PPP')}</span>
+              <span>{format(parseISO(event.startTime), 'PPP')}</span>
             </div>
             <div className="flex items-center gap-2">
               <Clock size={16} />
-              <span>{format(parseISO(event.start_time), 'HH:mm')} UTC</span>
+              <span>{format(parseISO(event.startTime), 'HH:mm')} UTC</span>
             </div>
             {!isPast && (
               <span className="text-primary font-medium">
-                {formatDistanceToNow(parseISO(event.start_time), { addSuffix: true })}
+                {formatDistanceToNow(parseISO(event.startTime), { addSuffix: true })}
               </span>
             )}
           </div>
 
-          {/* Description */}
           {event.description && (
             <div className="text-sm text-muted-foreground line-clamp-3 space-y-1">
               {event.description.split('\n').map((line, i) => (
@@ -870,40 +798,41 @@ function VTCEventCard({
             </div>
           )}
 
-          {/* Footer */}
           <div className="flex items-center justify-between pt-2">
             <div className="flex items-center gap-4 text-sm">
               <div className="flex items-center gap-2">
                 <Users size={16} className="text-primary" />
-                <span>{event.participant_count || 0} attending</span>
-                {event.max_participants && (
-                  <span className="text-muted-foreground">/ {event.max_participants} max</span>
+                <span>{event.participantCount} attending</span>
+                {event.maxParticipants && (
+                  <span className="text-muted-foreground">/ {event.maxParticipants} max</span>
                 )}
               </div>
-              {event.server_name && (
+              {event.serverName && (
                 <div className="flex items-center gap-2">
                   <Server size={16} />
-                  <span>{event.server_name}</span>
+                  <span>{event.serverName}</span>
                 </div>
               )}
             </div>
 
             {!isPast && (
-              event.id.toString().startsWith('tmp-vtc-') ? (
-                <a href={event.route_url || '#'} target="_blank" rel="noopener noreferrer">
-                  <Button variant="secondary" size="sm" className="gap-2">
-                    <ExternalLink size={16} />
-                    View on TruckersMP
-                  </Button>
-                </a>
+              !isInternal ? (
+                event.externalUrl && (
+                  <a href={event.externalUrl} target="_blank" rel="noopener noreferrer">
+                    <Button variant="secondary" size="sm" className="gap-2">
+                      <ExternalLink size={16} />
+                      {externalLabel}
+                    </Button>
+                  </a>
+                )
               ) : (
                 <Button
-                  variant={event.is_participating ? 'outline' : 'default'}
+                  variant={event.isParticipating ? 'outline' : 'default'}
                   size="sm"
-                  onClick={() => onRSVP(event.id, event.is_participating || false)}
+                  onClick={() => onRSVP(event.id, event.isParticipating || false)}
                   className="gap-2"
                 >
-                  {event.is_participating ? (
+                  {event.isParticipating ? (
                     <>
                       <UserMinus size={16} />
                       Leave Event
@@ -924,22 +853,21 @@ function VTCEventCard({
   );
 }
 
-// TMP Event Card Component
-function TMPEventCard({
+function NetworkEventCard({
   event,
   getGameBadge
 }: {
-  event: TMPEvent;
+  event: UnifiedEvent;
   getGameBadge: (game: string) => React.ReactNode;
 }) {
   return (
     <GlassCard className="p-6">
       <div className="flex flex-col lg:flex-row gap-4">
-        {event.banner && (
+        {event.bannerUrl && (
           <div className="lg:w-48 h-32 lg:h-auto rounded-xl overflow-hidden bg-muted/50 flex-shrink-0">
             <img
-              src={event.banner}
-              alt={event.name}
+              src={event.bannerUrl}
+              alt={event.title}
               className="w-full h-full object-cover"
             />
           </div>
@@ -949,49 +877,52 @@ function TMPEventCard({
           <div className="flex items-start justify-between gap-4">
             <div>
               <div className="flex items-center gap-2 flex-wrap mb-1">
+                <PlatformBadge platform={event.platform} />
                 {getGameBadge(event.game)}
                 {event.featured && (
                   <Badge className="bg-yellow-500/20 text-yellow-400 border-yellow-500/40">
                     Featured
                   </Badge>
                 )}
-                {event.vtc && (
-                  <Badge variant="outline">{event.vtc.name}</Badge>
+                {event.hostVtcName && (
+                  <Badge variant="outline">{event.hostVtcName}</Badge>
                 )}
               </div>
-              <h3 className="text-xl font-semibold">{event.name}</h3>
+              <h3 className="text-xl font-semibold">{event.title}</h3>
             </div>
 
-            <a
-              href={`https://truckersmp.com/events/${event.slug}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <Button variant="ghost" size="icon">
-                <ExternalLink size={16} />
-              </Button>
-            </a>
+            {event.externalUrl && (
+              <a
+                href={event.externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Button variant="ghost" size="icon">
+                  <ExternalLink size={16} />
+                </Button>
+              </a>
+            )}
           </div>
 
           <div className="flex items-center gap-2 text-sm">
             <MapPin size={16} className="text-primary" />
-            <span className="font-medium">{event.departure?.city || 'Unknown'}</span>
+            <span className="font-medium">{event.departureCity}</span>
             <Route size={14} className="text-muted-foreground" />
             <Flag size={16} className="text-primary" />
-            <span className="font-medium">{event.arrive?.city || 'Unknown'}</span>
+            <span className="font-medium">{event.arrivalCity}</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
             <div className="flex items-center gap-2">
               <Calendar size={16} />
-              <span>{event.startAt ? format(parseISO(event.startAt), 'PPP') : 'TBA'}</span>
+              <span>{event.startTime ? format(parseISO(event.startTime), 'PPP') : 'TBA'}</span>
             </div>
             <div className="flex items-center gap-2">
               <Clock size={16} />
-              <span>{event.startAt ? format(parseISO(event.startAt), 'HH:mm') : '--:--'} UTC</span>
+              <span>{event.startTime ? format(parseISO(event.startTime), 'HH:mm') : '--:--'} UTC</span>
             </div>
             <span className="text-primary font-medium">
-              {event.startAt ? formatDistanceToNow(parseISO(event.startAt), { addSuffix: true }) : ''}
+              {event.startTime ? formatDistanceToNow(parseISO(event.startTime), { addSuffix: true }) : ''}
             </span>
           </div>
 
@@ -1006,72 +937,19 @@ function TMPEventCard({
           <div className="flex items-center gap-4 text-sm">
             <div className="flex items-center gap-2">
               <CheckCircle size={16} className="text-primary" />
-              <span>{event.attendances?.confirmed || 0} confirmed</span>
+              <span>{event.participantCount} confirmed</span>
             </div>
-            <div className="flex items-center gap-2">
-              <HelpCircle size={16} className="text-muted-foreground" />
-              <span>{event.attendances?.unsure || 0} unsure</span>
-            </div>
+            {event.unsureCount !== undefined && (
+              <div className="flex items-center gap-2">
+                <HelpCircle size={16} className="text-muted-foreground" />
+                <span>{event.unsureCount} unsure</span>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <Server size={16} />
-              <span>{event.server?.name || 'Simulator'}</span>
+              <span>{event.serverName || 'Simulator'}</span>
             </div>
           </div>
-        </div>
-      </div>
-    </GlassCard>
-  );
-}
-
-// Server Card Component
-function ServerCard({ server }: { server: any }) {
-  const playerPercentage = (server.players / server.maxplayers) * 100;
-
-  return (
-    <GlassCard className="p-4">
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
-          <div className={`w-3 h-3 rounded-full ${server.online ? 'bg-primary neon-pulse' : 'bg-destructive'}`} />
-          <h3 className="font-semibold">{server.name}</h3>
-        </div>
-        <Badge variant="outline">
-          {server.game === 'ETS2' ? 'ETS2' : 'ATS'}
-        </Badge>
-      </div>
-
-      <div className="space-y-2">
-        <div className="flex justify-between text-sm">
-          <span className="text-muted-foreground">Players</span>
-          <span className="font-medium">{server.players} / {server.maxplayers}</span>
-        </div>
-
-        <div className="h-2 rounded-full bg-muted overflow-hidden">
-          <div
-            className="h-full rounded-full bg-gradient-to-r from-primary to-accent transition-all duration-500"
-            style={{ width: `${Math.min(playerPercentage, 100)}%` }}
-          />
-        </div>
-
-        {server.queue > 0 && (
-          <div className="flex justify-between text-sm">
-            <span className="text-muted-foreground">Queue</span>
-            <span className="text-yellow-400 font-medium">{server.queue}</span>
-          </div>
-        )}
-
-        <div className="flex flex-wrap gap-2 mt-3">
-          {server.speedlimiter === 1 && (
-            <Badge variant="secondary" className="text-xs">Speed Limit</Badge>
-          )}
-          {server.collisions && (
-            <Badge variant="secondary" className="text-xs">Collisions</Badge>
-          )}
-          {server.promods && (
-            <Badge variant="secondary" className="text-xs">ProMods</Badge>
-          )}
-          {server.event && (
-            <Badge className="bg-primary/20 text-primary text-xs">Event Server</Badge>
-          )}
         </div>
       </div>
     </GlassCard>

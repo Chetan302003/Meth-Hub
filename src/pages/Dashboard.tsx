@@ -5,6 +5,7 @@ import { useEventReminders } from '@/hooks/useEventReminders';
 import { useLocalDb } from '@/hooks/useLocalDb';
 import { GlassCard, StatCard, MiniStat } from '@/components/layout/GlassCard';
 import { FeaturedEventsCarousel } from '@/components/events/FeaturedEventsCarousel';
+import { MarkdownView } from '@/components/ui/MarkdownView';
 import { supabase } from '@/integrations/supabase/client';
 import {
   Truck,
@@ -220,9 +221,9 @@ export default function Dashboard() {
                         </span>
                       )}
                     </div>
-                    <p className={`text-muted-foreground text-sm mt-1 whitespace-pre-wrap ${expandedAnnouncements.has(announcement.id) ? '' : 'line-clamp-2'}`}>
-                      {announcement.content}
-                    </p>
+                    <div className={`text-muted-foreground text-sm mt-1 ${expandedAnnouncements.has(announcement.id) ? '' : 'line-clamp-2'}`}>
+                      <MarkdownView content={announcement.content} />
+                    </div>
                     {announcement.content.length > 120 && (
                       <button
                         onClick={(e) => toggleAnnouncement(announcement.id, e)}

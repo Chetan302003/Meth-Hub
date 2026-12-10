@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useAuth, AppRole } from '@/hooks/useAuth';
 import { useTruckersMP } from '@/hooks/useTruckersMP';
+import { useTrucklineMP } from '@/hooks/useTrucklineMP';
 import { supabase } from '@/integrations/supabase/client';
 import { GlassCard } from '@/components/layout/GlassCard';
 import { Button } from '@/components/ui/button';
@@ -79,6 +80,7 @@ export default function UserManagement() {
   
   const { user, hasRole } = useAuth();
   const { fetchPlayerAvatar, isValidTMPId } = useTruckersMP();
+  const { fetchPlayerAvatar: fetchTrucklineAvatar } = useTrucklineMP();
   const { toast } = useToast();
 
   const canManageRoles = hasRole('developer') || hasRole('superadmin') || hasRole('founder') || hasRole('hr');
@@ -203,6 +205,24 @@ export default function UserManagement() {
       toast({ title: 'Avatar Fetched & Saved', description: 'TruckersMP avatar has been loaded and synced to Supabase database.' });
     } else {
       toast({ variant: 'destructive', title: 'Failed', description: 'Could not fetch TMP avatar. Check if ID exists on TruckersMP.' });
+    }
+    setActionLoading(false);
+  };
+
+  const fetchTLMPAvatar = async () => {
+    const handleOrId = editForm.tmp_id.trim();
+    if (!handleOrId) {
+      toast({ variant: 'destructive', title: 'Missing Handle/ID', description: 'Enter a TrucklineMP handle or ID in the ID field.' });
+      return;
+    }
+
+    setActionLoading(true);
+    const avatar = await fetchTrucklineAvatar(handleOrId, editingUser?.user_id);
+    if (avatar) {
+      setEditForm(prev => ({ ...prev, avatar_url: avatar }));
+      toast({ title: 'Avatar Fetched & Saved', description: 'TrucklineMP avatar has been loaded and synced to Supabase database.' });
+    } else {
+      toast({ variant: 'destructive', title: 'Failed', description: 'Could not fetch TrucklineMP avatar. Check handle or ID.' });
     }
     setActionLoading(false);
   };
@@ -541,7 +561,7 @@ export default function UserManagement() {
             
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="edit-tmp-id">TruckersMP ID</Label>
+                <Label htmlFor="edit-tmp-id">TruckersMP / TrucklineMP ID</Label>
                 <Input
                   id="edit-tmp-id"
                   value={editForm.tmp_id}
@@ -551,16 +571,28 @@ export default function UserManagement() {
               </div>
               <div className="space-y-2">
                 <Label>Avatar</Label>
-                <Button 
-                  type="button" 
-                  variant="outline" 
-                  onClick={fetchTMPAvatar}
-                  disabled={actionLoading}
-                  className="w-full"
-                >
-                  <Image size={16} className="mr-2" />
-                  Fetch TMP Avatar
-                </Button>
+                <div className="flex gap-2">
+                  <Button 
+                    type="button" 
+                    variant="outline" 
+                    onClick={fetchTMPAvatar}
+                    disabled={actionLoading}
+                    className="flex-1"
+                  >
+                    <Image size={16} className="mr-1.5" />
+                    TMP
+                  </Button>
+                  <Button 
+                    type="button" 
+                    variant="outline" 
+                    onClick={fetchTLMPAvatar}
+                    disabled={actionLoading}
+                    className="flex-1"
+                  >
+                    <Image size={16} className="mr-1.5" />
+                    TLMP
+                  </Button>
+                </div>
               </div>
             </div>
             

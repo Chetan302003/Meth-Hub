@@ -1,58 +1,44 @@
 import { useState, useCallback } from 'react';
-import { BaseDirectory, exists, mkdir, writeFile } from '@tauri-apps/plugin-fs';
+import { exists, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 import { appLocalDataDir, join } from '@tauri-apps/api/path';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { isTauri } from '@/lib/tauri';
-import { VTC_ID } from '@/config/vtc';
+import { DEFAULT_TMP_VTC_ID } from '@/config/vtc';
 import { supabase } from '@/integrations/supabase/client';
+import { EventScope, UnifiedEvent } from '@/types/events';
 
-export { VTC_ID };
-
-export interface TMPPlayer {
-  id: number;
-  name: string;
-  avatar: string;
-  smallAvatar: string;
-  joinDate: string;
-  steamID64: string;
-  groupName?: string;
-  groupColor?: string;
-  banned: boolean;
-  displayVTCHistory: boolean;
-  vtc?: {
-    id: number;
-    name: string;
-    tag: string;
-    inVTC: boolean;
-    memberID: number;
-  };
-}
+export const VTC_ID = DEFAULT_TMP_VTC_ID;
 
 export interface TMPEvent {
   id: number;
   name: string;
   slug: string;
   game: string;
-  server: {
+  event_type?: {
+    key?: string;
+    name?: string;
+  };
+  server?: {
     id: number;
     name: string;
   };
-  language: string;
-  departure: {
-    location: string;
-    city: string;
+  language?: string;
+  departure?: {
+    location?: string;
+    city?: string;
   };
-  arrive: {
-    location: string;
-    city: string;
+  arrive?: {
+    location?: string;
+    city?: string;
   };
   startAt: string;
   meetupAt?: string;
+  created_at?: string;
+  url?: string;
   banner?: string;
   map?: string;
   description?: string;
-  attendances: {
+  attendances?: {
     confirmed: number;
     unsure: number;
   };
@@ -60,107 +46,108 @@ export interface TMPEvent {
     id: number;
     name: string;
   };
-  user: {
+  user?: {
     id: number;
     username: string;
   };
-  featured: boolean;
+  featured?: boolean;
 }
 
-export interface TMPServer {
-  id: number;
-  game: string;
-  ip: string;
-  port: number;
-  name: string;
-  shortname: string;
-  idprefix?: string;
-  online: boolean;
-  players: number;
-  queue: number;
-  maxplayers: number;
-  mapid: number;
-  displayorder: number;
-  speedlimiter: number;
-  collisions: boolean;
-  carsforplayers: boolean;
-  policecarsforplayers: boolean;
-  afkenabled: boolean;
-  event: boolean;
-  specialEvent: boolean;
-  promods: boolean;
-  syncdelay: number;
+function normalizeUtcIso(raw?: string): string {
+  if (!raw) return new Date().toISOString();
+  let formatted = raw.replace(' ', 'T');
+  if (formatted && !formatted.endsWith('Z') && !formatted.includes('+')) {
+    formatted += 'Z';
+  }
+  return formatted;
+}
+
+export function mapTruckersMPEvent(event: TMPEvent, scope: EventScope): UnifiedEvent {
+  const startTime = normalizeUtcIso(event.startAt || (event as any).start_at);
+  const meetupRaw = event.meetupAt || (event as any).meetup_at;
+  const meetupTime = meetupRaw ? normalizeUtcIso(meetupRaw) : null;
+  const externalUrl = event.url
+    ? `https://truckersmp.com${event.url}`
+    : event.slug
+      ? `https://truckersmp.com/events/${event.slug}`
+      : event.id
+        ? `https://truckersmp.com/events/${event.id}`
+        : null;
+
+  return {
+    id: scope === 'vtc_hosted' ? `tmp-vtc-${event.id}` : `tmp-${event.id}`,
+    externalId: String(event.id),
+    platform: 'truckersmp',
+    scope,
+    title: event.name || 'Unknown Event',
+    description: event.description || null,
+    eventType: event.event_type?.key || 'convoy',
+    game: event.game || 'ETS2',
+    departureCity: event.departure?.city || 'TBA',
+    departureLocation: event.departure?.location || null,
+    arrivalCity: event.arrive?.city || 'TBA',
+    arrivalLocation: event.arrive?.location || null,
+    startTime,
+    meetupTime,
+    serverName: event.server?.name || null,
+    bannerUrl: event.banner || null,
+    externalUrl,
+    participantCount: event.attendances?.confirmed || 0,
+    unsureCount: event.attendances?.unsure || 0,
+    maxParticipants: null,
+    isParticipating: false,
+    featured: Boolean(event.featured),
+    hostVtcName: event.vtc?.name || null,
+    status: new Date(startTime) > new Date() ? 'upcoming' : 'completed',
+    createdAt: event.created_at ? normalizeUtcIso(event.created_at) : undefined,
+  };
+}
+
+async function httpGetJson(url: string): Promise<any> {
+  const fetcher = isTauri() ? tauriFetch : fetch;
+  const response = await fetcher(url, { method: 'GET' });
+  if (response.status === 404) {
+    return { __notFound: true };
+  }
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return response.json();
 }
 
 export function useTruckersMP() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Safely grab data whether edge function unwraps it or keeps the response wrapper
   const extractData = (data: any) => {
     if (!data) return [];
-    // Handle nested API responses
     const raw = data.response !== undefined ? data.response : data;
-    // Always return an array
     return Array.isArray(raw) ? raw : [];
   };
-
-  // Fetch player data by TruckersMP ID using Tauri native HTTP
-  const getPlayer = useCallback(async (tmpId: string): Promise<TMPPlayer | null> => {
-    if (!tmpId || !/^\d+$/.test(tmpId)) {
-      return null;
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await tauriFetch(`https://api.truckersmp.com/v2/player/${tmpId}`, {
-        method: 'GET'
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      return (data?.response || data) as TMPPlayer || null;
-    } catch (err) {
-      console.error('[TMP] Error fetching player:', err);
-      setError('Failed to fetch player data');
-      return null;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
 
   // Get player avatar URL directly from TruckersMP (no CORS for images)
   const getPlayerAvatarUrl = useCallback((tmpId: string): string => {
     if (!tmpId || !/^\d+$/.test(tmpId)) {
       return '';
     }
-    // TruckersMP avatar URLs follow this pattern
     return `https://truckersmp.com/user/${tmpId}/avatar`;
   }, []);
 
-  // Fetch player avatar and automatically sync it to Supabase profiles
+  // Fetch player avatar only (no member/VTC metadata stored) and sync to Supabase profiles
   const fetchPlayerAvatar = useCallback(async (tmpId: string, userId?: string): Promise<string | null> => {
     if (!tmpId || !/^\d+$/.test(tmpId)) return null;
 
     try {
-
-      // Fetch player data via native Tauri HTTP:
-      const response = await tauriFetch(`https://api.truckersmp.com/v2/player/${tmpId}`, {
-        method: 'GET'
-      });
-      if (response.status === 404) {
+      const data = await httpGetJson(`https://api.truckersmp.com/v2/player/${tmpId}`);
+      if (data?.__notFound) {
         console.warn(`[TMP] Player not found on TruckersMP (ID: ${tmpId})`);
         return null;
       }
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
 
       const extracted = data?.response || data;
       const avatarUrl = extracted?.avatar || null;
-
       if (!avatarUrl) return null;
 
-      // Automatically sync the avatar to Supabase database
       try {
         let query = supabase.from('profiles').update({ avatar_url: avatarUrl });
         if (userId) {
@@ -171,8 +158,6 @@ export function useTruckersMP() {
         const { error: dbError } = await query;
         if (dbError) {
           console.error('[TMP] Failed to sync avatar to Supabase:', dbError);
-        } else {
-          console.log(`[TMP] Synced avatar to Supabase database for TMP ID ${tmpId}:`, avatarUrl);
         }
       } catch (dbErr) {
         console.error('[TMP] Error updating Supabase profile avatar:', dbErr);
@@ -188,16 +173,10 @@ export function useTruckersMP() {
             await mkdir(cacheDir, { recursive: true });
           }
 
-          const response = await tauriFetch(avatarUrl, {
-            method: 'GET',
-          });
-          
+          const response = await tauriFetch(avatarUrl, { method: 'GET' });
           if (response.ok) {
             const buffer = await response.arrayBuffer();
             await writeFile(filePath, new Uint8Array(buffer));
-            console.log('[TMP] Cached avatar to local disk:', filePath);
-          } else {
-            console.error('[TMP] Failed to download avatar, status:', response.status);
           }
         } catch (e) {
           console.error('[TMP] Error writing local cache:', e);
@@ -211,39 +190,28 @@ export function useTruckersMP() {
     }
   }, []);
 
-  // Fetch attending events using Tauri Desktop bypass
-  const getEvents = useCallback(async (): Promise<TMPEvent[]> => {
+  // Fetch attending events for the given VTC ID
+  const getEvents = useCallback(async (vtcIdOverride?: string): Promise<TMPEvent[]> => {
+    const activeVtcId = (vtcIdOverride ?? DEFAULT_TMP_VTC_ID).trim();
+    if (!activeVtcId) return [];
+
     setLoading(true);
     setError(null);
     try {
-      const response = await tauriFetch(`https://api.truckersmp.com/v2/vtc/${VTC_ID}/events/attending`, {
-        method: 'GET'
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
+      const data = await httpGetJson(`https://api.truckersmp.com/v2/vtc/${activeVtcId}/events/attending`);
+      if (data?.__notFound) return [];
 
       const rawEvents = extractData(data) || [];
       const twoMonthsAgo = new Date();
       twoMonthsAgo.setMonth(twoMonthsAgo.getMonth() - 2);
 
       return rawEvents
-        .map((e: any) => {
-          let startStr = (e.startAt || e.start_at || '').replace(' ', 'T');
-          if (startStr && !startStr.endsWith('Z') && !startStr.includes('+')) startStr += 'Z';
-          
-          let meetupStr = (e.meetupAt || e.meetup_at || '').replace(' ', 'T');
-          if (meetupStr && !meetupStr.endsWith('Z') && !meetupStr.includes('+')) meetupStr += 'Z';
-          
-          return {
-            ...e,
-            startAt: startStr,
-            meetupAt: meetupStr
-          };
-        })
-        .filter((e: any) => {
-          const eventDate = new Date(e.startAt);
-          return eventDate >= twoMonthsAgo;
-        })
+        .map((e: any) => ({
+          ...e,
+          startAt: normalizeUtcIso(e.startAt || e.start_at),
+          meetupAt: e.meetupAt || e.meetup_at ? normalizeUtcIso(e.meetupAt || e.meetup_at) : undefined,
+        }))
+        .filter((e: any) => new Date(e.startAt) >= twoMonthsAgo)
         .sort((a: any, b: any) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime());
     } catch (err) {
       console.error('[TMP] Error fetching events:', err);
@@ -254,32 +222,23 @@ export function useTruckersMP() {
     }
   }, []);
 
-  // Fetch VTC specific events from TruckersMP API using Tauri Desktop bypass
-  const getVTCEvents = useCallback(async (): Promise<TMPEvent[]> => {
+  // Fetch VTC-hosted events for the given VTC ID
+  const getVTCEvents = useCallback(async (vtcIdOverride?: string): Promise<TMPEvent[]> => {
+    const activeVtcId = (vtcIdOverride ?? DEFAULT_TMP_VTC_ID).trim();
+    if (!activeVtcId) return [];
+
     setLoading(true);
     setError(null);
     try {
-      const response = await tauriFetch(`https://api.truckersmp.com/v2/vtc/${VTC_ID}/events`, {
-        method: 'GET'
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const json = await response.json();
+      const json = await httpGetJson(`https://api.truckersmp.com/v2/vtc/${activeVtcId}/events`);
+      if (json?.__notFound) return [];
 
-      // VTC events API nests under response key
       const rawEvents = Array.isArray(json?.response) ? json.response : [];
-      return rawEvents.map((e: any) => {
-        let startStr = (e.startAt || e.start_at || '').replace(' ', 'T');
-        if (startStr && !startStr.endsWith('Z') && !startStr.includes('+')) startStr += 'Z';
-        
-        let meetupStr = (e.meetupAt || e.meetup_at || '').replace(' ', 'T');
-        if (meetupStr && !meetupStr.endsWith('Z') && !meetupStr.includes('+')) meetupStr += 'Z';
-        
-        return {
-          ...e,
-          startAt: startStr,
-          meetupAt: meetupStr
-        };
-      });
+      return rawEvents.map((e: any) => ({
+        ...e,
+        startAt: normalizeUtcIso(e.startAt || e.start_at),
+        meetupAt: e.meetupAt || e.meetup_at ? normalizeUtcIso(e.meetupAt || e.meetup_at) : undefined,
+      }));
     } catch (err) {
       console.error('[TMP] Error fetching VTC events:', err);
       setError('Failed to fetch VTC events');
@@ -289,28 +248,6 @@ export function useTruckersMP() {
     }
   }, []);
 
-  // Fetch server status using Tauri Desktop bypass
-  const getServers = useCallback(async (): Promise<TMPServer[]> => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await tauriFetch('https://api.truckersmp.com/v2/servers', {
-        method: 'GET'
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-
-      return extractData(data) || [];
-    } catch (err) {
-      console.error('[TMP] Error fetching servers:', err);
-      setError('Failed to fetch servers');
-      return [];
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  // Validate TruckersMP ID format
   const isValidTMPId = useCallback((tmpId: string): boolean => {
     return /^\d+$/.test(tmpId);
   }, []);
@@ -318,13 +255,11 @@ export function useTruckersMP() {
   return {
     loading,
     error,
-    getPlayer,
     getPlayerAvatarUrl,
     fetchPlayerAvatar,
     getEvents,
     getVTCEvents,
-    getServers,
     isValidTMPId,
-    vtcId: VTC_ID,
+    vtcId: DEFAULT_TMP_VTC_ID,
   };
 }

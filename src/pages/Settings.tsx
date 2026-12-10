@@ -14,6 +14,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useUIStore } from '@/stores/appStore';
 import { useAutoUpdater } from '@/hooks/useAutoUpdater';
 import { useTruckersMP } from '@/hooks/useTruckersMP';
+import { useTrucklineMP } from '@/hooks/useTrucklineMP';
 import { isTauri, setAlwaysOnTop, setOverlayMode } from '@/lib/tauri';
 import { PageTransition } from '@/components/transitions/PageTransition';
 import { useEffectiveAvatar, processImageFile, AvatarSource } from '@/lib/avatarStorage';
@@ -51,10 +52,21 @@ export default function Settings() {
   const { user, profile, roles } = useAuth();
   const { brightness, setBrightness, resetBrightness, MIN_BRIGHTNESS, MAX_BRIGHTNESS } = useBrightness();
   const [loading, setLoading] = useState(false);
+  const [fetchingAvatar, setFetchingAvatar] = useState<'tmp' | 'tlmp' | null>(null);
   const [tmpId, setTmpId] = useState(profile?.tmp_id || '');
+  const [tlmpId, setTlmpId] = useState<string>(() => {
+    const meta = (user?.user_metadata as any)?.tlmp_id;
+    if (typeof meta === 'string' && meta) return meta;
+    try {
+      return localStorage.getItem('hub_tlmp_id') || '';
+    } catch {
+      return '';
+    }
+  });
   const { toast } = useToast();
   const { isChecking, checkForUpdates } = useAutoUpdater();
   const { fetchPlayerAvatar } = useTruckersMP();
+  const { fetchPlayerAvatar: fetchTrucklineAvatar } = useTrucklineMP();
 
   // Zustand store for UI settings
   const {
@@ -75,6 +87,13 @@ export default function Settings() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [tmpAvatarUrl, setTmpAvatarUrl] = useState<string | null>(profile?.avatar_url || null);
+
+  useEffect(() => {
+    const metaTlmp = (user?.user_metadata as any)?.tlmp_id;
+    if (typeof metaTlmp === 'string' && metaTlmp) {
+      setTlmpId(metaTlmp);
+    }
+  }, [user?.user_metadata]);
 
   useEffect(() => {
     if (profile?.avatar_url && !profile.avatar_url.includes('asset.localhost')) {
@@ -188,20 +207,74 @@ export default function Settings() {
     }
   };
 
+  const handleFetchTmpAvatar = async () => {
+    if (!user || !tmpId.trim()) return;
+    setFetchingAvatar('tmp');
+    try {
+      const fetched = await fetchPlayerAvatar(tmpId.trim(), user.id);
+      if (fetched) {
+        setTmpAvatarUrl(fetched);
+        toast({ title: 'TruckersMP Avatar Synced', description: 'Profile photo updated from TruckersMP.' });
+      } else {
+        toast({ variant: 'destructive', title: 'Not Found', description: 'Could not fetch avatar for that TruckersMP ID.' });
+      }
+    } finally {
+      setFetchingAvatar(null);
+    }
+  };
+
+  const handleFetchTlmpAvatar = async () => {
+    if (!user || !tlmpId.trim()) return;
+    setFetchingAvatar('tlmp');
+    try {
+      const fetched = await fetchTrucklineAvatar(tlmpId.trim(), user.id);
+      if (fetched) {
+        setTmpAvatarUrl(fetched);
+        toast({ title: 'TrucklineMP Avatar Synced', description: 'Profile photo updated from TrucklineMP.' });
+      } else {
+        toast({ variant: 'destructive', title: 'Not Found', description: 'Could not fetch avatar for that TrucklineMP handle or ID.' });
+      }
+    } finally {
+      setFetchingAvatar(null);
+    }
+  };
+
   const handleUpdateProfile = async () => {
     if (!user) return;
 
     setLoading(true);
 
-    // Fetch avatar from TruckersMP if ID is provided
+    const trimmedTmp = tmpId.trim();
+    const trimmedTlmp = tlmpId.trim();
+    const prevTlmp = ((user.user_metadata as any)?.tlmp_id as string) || '';
+
+    // Persist TrucklineMP handle/ID in user metadata & local cache
+    if (trimmedTlmp !== prevTlmp) {
+      try {
+        localStorage.setItem('hub_tlmp_id', trimmedTlmp);
+      } catch {
+        // Ignore storage errors
+      }
+      await supabase.auth.updateUser({
+        data: { tlmp_id: trimmedTlmp || null },
+      });
+    }
+
+    // Fetch avatar from changed platform ID/handle
     let avatarUrl = profile?.avatar_url || null;
-    if (tmpId && tmpId !== profile?.tmp_id) {
-      const fetched = await fetchPlayerAvatar(tmpId, user.id);
+    if (trimmedTlmp && trimmedTlmp !== prevTlmp) {
+      const fetched = await fetchTrucklineAvatar(trimmedTlmp, user.id);
       if (fetched) {
         avatarUrl = fetched;
         setTmpAvatarUrl(fetched);
       }
-    } else if (!tmpId) {
+    } else if (trimmedTmp && trimmedTmp !== profile?.tmp_id) {
+      const fetched = await fetchPlayerAvatar(trimmedTmp, user.id);
+      if (fetched) {
+        avatarUrl = fetched;
+        setTmpAvatarUrl(fetched);
+      }
+    } else if (!trimmedTmp && !trimmedTlmp) {
       avatarUrl = null;
       setTmpAvatarUrl(null);
     }
@@ -209,7 +282,7 @@ export default function Settings() {
     const { error } = await supabase
       .from('profiles')
       .update({
-        tmp_id: tmpId || null,
+        tmp_id: trimmedTmp || null,
         avatar_url: avatarUrl
       })
       .eq('user_id', user.id);
@@ -255,18 +328,6 @@ export default function Settings() {
       });
     }
   };
-  // HANDLER: Overlay Mode (Triggers layout change)
-  const handleOverlayModeToggle = async (enabled: boolean) => {
-    setOverlayModeStore(enabled);
-    if (isTauri()) {
-      await setOverlayMode(enabled);
-      toast({
-        title: enabled ? 'Overlay Mode Enabled' : 'Overlay Mode Disabled',
-        description: enabled ? 'Compact mode for gaming.' : 'Full window mode.',
-      });
-    }
-  };
-
   return (
     <>
       <PageTransition>
@@ -403,11 +464,11 @@ export default function Settings() {
                     <RadioGroupItem value="tmp" id="source-tmp" className="mt-0.5" />
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold">Use photo from TMP</span>
-                        <Badge variant="secondary" className="text-[10px] py-0 px-1.5 h-4">TruckersMP</Badge>
+                        <span className="text-xs font-semibold">Use network photo</span>
+                        <Badge variant="secondary" className="text-[10px] py-0 px-1.5 h-4">TMP / TLMP</Badge>
                       </div>
                       <p className="text-[11px] text-muted-foreground leading-relaxed">
-                        Fetches and shows the photo from TMP, reflecting any update HR makes.
+                        Shows the synced avatar from TruckersMP or TrucklineMP, reflecting HR updates.
                       </p>
                     </div>
                   </label>
@@ -428,21 +489,64 @@ export default function Settings() {
                 <p className="text-xs text-muted-foreground">Email cannot be changed</p>
               </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="tmpId" className="flex items-center gap-2 text-sm">
-                  <Truck size={14} />
-                  TruckersMP ID
-                </Label>
-                <Input
-                  id="tmpId"
-                  placeholder="Your TMP ID for avatar"
-                  value={tmpId}
-                  onChange={(e) => setTmpId(e.target.value)}
-                  className="glass-input"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Used to fetch your TruckersMP profile avatar
-                </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="tmpId" className="flex items-center gap-2 text-sm">
+                    <Truck size={14} />
+                    TruckersMP ID
+                  </Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="tmpId"
+                      placeholder="Your TMP ID"
+                      value={tmpId}
+                      onChange={(e) => setTmpId(e.target.value)}
+                      className="glass-input"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!tmpId.trim() || fetchingAvatar !== null}
+                      onClick={handleFetchTmpAvatar}
+                      className="shrink-0"
+                    >
+                      {fetchingAvatar === 'tmp' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Fetch'}
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Used to fetch your TruckersMP profile avatar
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="tlmpId" className="flex items-center gap-2 text-sm">
+                    <Truck size={14} />
+                    TrucklineMP Handle / ID
+                  </Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="tlmpId"
+                      placeholder="Handle or User ID"
+                      value={tlmpId}
+                      onChange={(e) => setTlmpId(e.target.value)}
+                      className="glass-input"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!tlmpId.trim() || fetchingAvatar !== null}
+                      onClick={handleFetchTlmpAvatar}
+                      className="shrink-0"
+                    >
+                      {fetchingAvatar === 'tlmp' ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Fetch'}
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Fetches avatar from api.trucklinemp.com/users/{'{handleOrId}'}
+                  </p>
+                </div>
               </div>
 
               <Button
@@ -503,17 +607,6 @@ export default function Settings() {
                   <Switch
                     checked={alwaysOnTop}
                     onCheckedChange={handleAlwaysOnTopToggle}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between p-4 rounded-xl bg-muted/30">
-                  <div className="flex-1 min-w-0 mr-4">
-                    <p className="font-medium text-sm">Overlay Mode</p>
-                    <p className="text-xs text-muted-foreground">Compact view for gaming</p>
-                  </div>
-                  <Switch
-                    checked={overlayMode}
-                    onCheckedChange={handleOverlayModeToggle}
                   />
                 </div>
               </div>

@@ -25,7 +25,7 @@ interface AuthContextType {
   profile: Profile | null;
   roles: AppRole[];
   loading: boolean;
-  signUp: (email: string, password: string, username: string, tmpId?: string) => Promise<{ error: Error | null }>;
+  signUp: (email: string, password: string, username: string) => Promise<{ error: Error | null }>;
   signIn: (email: string, password: string) => Promise<{ error: Error | null }>;
   signOut: () => Promise<void>;
   isApproved: boolean;
@@ -165,48 +165,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => subscription.unsubscribe();
   }, []);
 
-  const signUp = async (email: string, password: string, username: string, tmpId?: string) => {
+  const signUp = async (email: string, password: string, username: string) => {
     const redirectUrl = `${window.location.origin}/`;
 
-    const { data: signUpData, error } = await supabase.auth.signUp({
+    const { error } = await supabase.auth.signUp({
       email,
       password,
       options: {
         emailRedirectTo: redirectUrl,
         data: {
           username,
-          tmp_id: tmpId
         }
       }
     });
 
     if (error) {
       return { error };
-    }
-
-    const newUser = signUpData?.user;
-
-    // Update profile with TMP ID and Avatar if provided
-    if (tmpId && newUser) {
-      // Fetch avatar from TruckersMP
-      let avatarUrl = null;
-      try {
-        const response = await fetch(`https://api.truckersmp.com/v2/player/${tmpId}`);
-        if (response.ok) {
-          const data = await response.json();
-          avatarUrl = data.response?.avatar || null;
-        }
-      } catch (err) {
-        console.error('Failed to fetch TMP avatar during signup:', err);
-      }
-
-      await supabase
-        .from('profiles')
-        .update({ 
-          tmp_id: tmpId,
-          avatar_url: avatarUrl 
-        })
-        .eq('user_id', newUser.id);
     }
 
     return { error: null };

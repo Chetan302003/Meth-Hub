@@ -39,6 +39,7 @@ tauri-plugin-updater = "2.10.0"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_System_Memory",
+    "Win32_System_Diagnostics_ToolHelp",
 ] }
 tauri-plugin-sql = { version = "2.3.2", features = ["sqlite"] }
 discord-rich-presence = "1.1.0"

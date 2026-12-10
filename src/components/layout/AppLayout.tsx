@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/hooks/useAuth';
 import { useTruckersMP } from '@/hooks/useTruckersMP';
+import { useTrucklineMP } from '@/hooks/useTrucklineMP';
 import { useAutoUpdater } from '@/hooks/useAutoUpdater';
 import { useEffectiveAvatar } from '@/lib/avatarStorage';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
@@ -11,6 +12,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { open } from '@tauri-apps/plugin-shell';
 import { useBroadcastListener } from '@/hooks/useBroadcastListener';
+import { isOverlayActive } from '@/lib/overlayManager';
 import { UpdateAnnouncementModal } from '@/components/developer/UpdateAnnouncementModal';
 import { usePresenceStore } from '@/stores/appStore';
 import { Button } from '@/components/ui/button';
@@ -31,7 +33,8 @@ import {
   Calendar,
   CalendarDays,
   Activity,
-  Rocket
+  Rocket,
+  Tv
 } from 'lucide-react';
 
 interface AppLayoutProps {
@@ -46,6 +49,7 @@ const navItems = [
   { icon: Activity, label: 'Telemetry', path: '/telemetry', roles: ['all'] },
   { icon: Truck, label: 'My Stats', path: '/my-stats', roles: ['all'] },
   { icon: PlusCircle, label: 'Log Job', path: '/log-job', roles: ['all'] },
+  { icon: Tv, label: 'HUD Overlay', path: '/overlay', roles: ['all'] },
   { icon: Megaphone, label: 'Announcements', path: '/announcements', roles: ['developer', 'superadmin', 'founder', 'management'] },
   { icon: Users, label: 'User Management', path: '/users', roles: ['developer', 'superadmin', 'founder', 'hr'] },
   { icon: FileText, label: 'System Logs', path: '/logs', roles: ['developer', 'superadmin', 'founder', 'management'] },
@@ -54,8 +58,9 @@ const navItems = [
 ];
 
 export function AppLayout({ children }: AppLayoutProps) {
-  const { profile, roles, signOut, isApproved } = useAuth();
+  const { profile, roles, signOut, isApproved, user } = useAuth();
   const { fetchPlayerAvatar } = useTruckersMP();
+  const { fetchPlayerAvatar: fetchTrucklineAvatar } = useTrucklineMP();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -71,6 +76,20 @@ export function AppLayout({ children }: AppLayoutProps) {
 
   // Listen for staff-broadcast notifications via Supabase Realtime
   useBroadcastListener();
+
+  const [hudActive, setHudActive] = useState(() => isOverlayActive());
+
+  useEffect(() => {
+    const handleOverlayChange = () => {
+      setHudActive(isOverlayActive());
+    };
+    window.addEventListener('overlay-active-change', handleOverlayChange);
+    window.addEventListener('storage', handleOverlayChange);
+    return () => {
+      window.removeEventListener('overlay-active-change', handleOverlayChange);
+      window.removeEventListener('storage', handleOverlayChange);
+    };
+  }, []);
 
   useEffect(() => {
     if (isTauri()) {
@@ -98,22 +117,32 @@ export function AppLayout({ children }: AppLayoutProps) {
     setSidebarOpen(false);
   }, [location.pathname]);
 
-  // Fetch TMP avatar if tmp_id exists
+  // Fetch avatar from TruckersMP or TrucklineMP if no cached remote avatar exists
   useEffect(() => {
     const loadAvatar = async () => {
-      if (profile?.tmp_id) {
-        if (profile.avatar_url && !profile.avatar_url.includes('asset.localhost')) {
-          setTmpAvatarUrl(profile.avatar_url);
-        } else {
-          const avatar = await fetchPlayerAvatar(profile.tmp_id, profile.user_id);
-          if (avatar) setTmpAvatarUrl(avatar);
-        }
-      } else if (profile?.avatar_url) {
+      const tlmpId = (user?.user_metadata as any)?.tlmp_id as string | undefined;
+      if (profile?.avatar_url && !profile.avatar_url.includes('asset.localhost')) {
         setTmpAvatarUrl(profile.avatar_url);
+        return;
+      }
+
+      if (tlmpId) {
+        const tlAvatar = await fetchTrucklineAvatar(tlmpId, profile?.user_id);
+        if (tlAvatar) {
+          setTmpAvatarUrl(tlAvatar);
+          return;
+        }
+      }
+
+      if (profile?.tmp_id) {
+        const avatar =
+          (await fetchPlayerAvatar(profile.tmp_id, profile.user_id)) ||
+          (await fetchTrucklineAvatar(profile.tmp_id, profile.user_id));
+        if (avatar) setTmpAvatarUrl(avatar);
       }
     };
     loadAvatar();
-  }, [profile?.tmp_id, profile?.avatar_url, profile?.user_id, fetchPlayerAvatar]);
+  }, [profile?.tmp_id, profile?.avatar_url, profile?.user_id, user?.user_metadata, fetchPlayerAvatar, fetchTrucklineAvatar]);
 
   const setOnlineUsers = usePresenceStore(state => state.setOnlineUsers);
 
@@ -179,7 +208,7 @@ export function AppLayout({ children }: AppLayoutProps) {
       )}>
         {/* Logo */}
         <div className="p-4 sm:p-6 lg:pt-0">
-          <h1 className="text-xl sm:text-2xl font-bold gradient-text neon-text">
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
             METH VTC Hub
           </h1>
           <p className="text-muted-foreground text-xs sm:text-sm mt-1">Fleet Management</p>
@@ -227,7 +256,7 @@ export function AppLayout({ children }: AppLayoutProps) {
                 className={cn(
                   "flex items-center gap-3 px-3 sm:px-4 py-2.5 sm:py-3 rounded-xl transition-all duration-200",
                   isActive
-                    ? "bg-primary/15 text-primary neon-glow"
+                    ? "bg-primary/15 text-primary neon"
                     : "text-muted-foreground hover:bg-secondary hover:text-foreground"
                 )}
               >

@@ -9,8 +9,5 @@ verify_jwt = false
 [functions.tmp-events]
 verify_jwt = false
 
-[functions.tmp-servers]
-verify_jwt = false
-
 [functions.manage-user]
 verify_jwt = false

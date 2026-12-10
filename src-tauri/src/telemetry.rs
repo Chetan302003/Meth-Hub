@@ -403,6 +403,7 @@ pub struct TelemetryData {
 pub struct GameInfo {
     pub connected: bool,
     pub paused: bool,
+    pub focused: bool,
     pub time: u32,
     pub plugin_version: String,
     pub mp_time_offset: i32,
@@ -486,6 +487,7 @@ pub struct InputInfo {
     pub clutch: f32,
     pub effective_steering: f32,
     pub cruise_control: bool,
+    pub parking_brake: bool,
 }
 
 #[derive(Serialize)]
@@ -530,6 +532,7 @@ pub struct TrailerInfo {
     pub chain_type: String,
     pub license_plate: String,
     pub damage: f32,
+    pub cargo_damage: f32,
 }
 
 #[derive(Serialize)]
@@ -607,12 +610,83 @@ pub struct EventSummary {
     pub toll_count: u32,
     pub fuel_count: u32,
     pub repair_count: u32,
+    pub last_refuel_amount: f32,
     pub job_event: u8,
 }
 
 fn read_cstr(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+#[cfg(target_os = "windows")]
+fn is_game_window_focused() -> bool {
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+    }
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd == 0 {
+            return false;
+        }
+        let mut buffer = [0u16; 512];
+        let len = GetWindowTextW(hwnd, buffer.as_mut_ptr(), 512);
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buffer[..len as usize]);
+            let lower = title.to_lowercase();
+            return lower.contains("euro truck simulator")
+                || lower.contains("american truck simulator")
+                || lower.contains("truckersmp")
+                || lower.contains("trucklinemp");
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_game_window_focused() -> bool {
+    true
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_game_paused() -> bool {
+    unsafe {
+        let name = wide(SHARED_MEM_NAME);
+        let hmap = match OpenFileMappingW(FILE_MAP_READ.0, false, windows::core::PCWSTR(name.as_ptr())) {
+            Ok(h) => h,
+            Err(_) => return false,
+        };
+
+        if hmap.is_invalid() {
+            return false;
+        }
+
+        let ptr = MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 32);
+        if ptr.Value.is_null() {
+            let _ = CloseHandle(hmap);
+            return false;
+        }
+
+        let ver = std::ptr::read_unaligned(ptr.Value as *const u32);
+        let paused = if ver == SHARED_MEM_VERSION || ver == 6 {
+            let sdk_active = std::ptr::read_unaligned((ptr.Value as usize + 20) as *const u8);
+            let paused_flag = std::ptr::read_unaligned((ptr.Value as usize + 21) as *const u8);
+            sdk_active == 1 && paused_flag == 1
+        } else {
+            false
+        };
+
+        let _ = UnmapViewOfFile(ptr);
+        let _ = CloseHandle(hmap);
+        paused
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_game_paused() -> bool {
+    false
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -685,8 +759,9 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
         let mut trailers = Vec::new();
         if !is_bus_session {
             for i in 0..MAX_TRAILERS {
-                let id = read_cstr(&raw.trailer_id[i]);
+                let id_raw = read_cstr(&raw.trailer_id[i]);
                 let attached_flag = { raw.trailer_attached[i] };
+                let wear = { raw.trailer_wear_chassis[i] } * 100.0;
 
                 let mut has_physics = false;
                 if i == 0 {
@@ -704,11 +779,19 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                     }
                 }
 
-                // Require non-empty ID when attached_flag is 1 so unhitched trucks don't report phantom trailers
-                let is_first_trailer_with_job = i == 0 && raw.job_active == 1 && !id.is_empty();
-                let is_attached = (!id.is_empty() && attached_flag == 1) || is_first_trailer_with_job || (has_physics && !id.is_empty());
+                // A trailer is attached if:
+                // 1) The connected boolean is 1
+                // 2) Or it has active physics
+                // 3) Or slot 0 has an active job or chassis wear or non-empty ID
+                let is_attached = attached_flag == 1
+                    || (i == 0 && (raw.job_active == 1 || has_physics || wear > 0.0 || !id_raw.is_empty()));
 
                 if is_attached {
+                    let id = if id_raw.is_empty() {
+                        format!("trailer_{}", i + 1)
+                    } else {
+                        id_raw
+                    };
                     trailers.push(TrailerInfo {
                         attached: true,
                         id,
@@ -716,7 +799,8 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                         body_type: read_cstr(&raw.trailer_body_type[i]),
                         chain_type: read_cstr(&raw.trailer_chain_type[i]),
                         license_plate: read_cstr(&raw.trailer_plate[i]),
-                        damage: { raw.trailer_wear_chassis[i] } * 100.0,
+                        damage: wear,
+                        cargo_damage: (raw.job_cargo_damage.max(raw.trailer_wear_chassis[i])) * 100.0,
                     });
                 }
             }
@@ -730,6 +814,7 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
             game: GameInfo {
                 connected: raw.sdk_active == 1,
                 paused: raw.paused == 1,
+                focused: is_game_window_focused(),
                 time: raw.game_time_minutes,
                 plugin_version: read_cstr(&raw.plugin_version),
                 mp_time_offset: raw.mp_time_offset,
@@ -811,6 +896,7 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                     clutch: raw.input_clutch * 100.0,
                     effective_steering: raw.effective_steering * 100.0,
                     cruise_control: raw.cruise_control_on == 1,
+                    parking_brake: raw.parking_brake == 1,
                 },
                 geometry: GeometryInfo {
                     cabin_pos: AuraPlacement::from(raw.cabin_placement),
@@ -822,7 +908,11 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                 navigation: NavigationInfo {
                     distance: raw.navigation_distance,
                     time: raw.navigation_time,
-                    speed_limit: raw.navigation_speed_limit,
+                    speed_limit: if raw.navigation_speed_limit > 0.0 {
+                        (raw.navigation_speed_limit * 3.6).round()
+                    } else {
+                        0.0
+                    },
                 },
                 thresholds: ThresholdInfo {
                     fuel_warning_factor: raw.fuel_warning_factor,
@@ -830,141 +920,124 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                 },
             },
             trailer: trailers,
-            job: if raw.job_active == 1 || raw.job_event != 0 {
-                let raw_cargo_name = read_cstr(&raw.job_cargo_name);
-                let raw_cargo_id = read_cstr(&raw.job_cargo_id);
-                let is_bus = raw.bus_job_active == 1 || raw_cargo_name == "Passengers" || raw_cargo_id == "passengers";
-                let cargo_name = if is_bus { "Passengers".to_string() } else { raw_cargo_name };
-                let cargo_id = if is_bus && raw_cargo_id.is_empty() { "passengers".to_string() } else { raw_cargo_id };
+            job: {
+                let is_bus_session = raw.bus_job_active == 1
+                    || (raw.bus.valid == 1 && raw.bus.job_completed == 0 && raw.bus.job_cancelled == 0 && (raw.bus.stages_count > 0 || raw.bus.source_entering_passengers_planned > 0 || raw.bus.source_stop.name[0] != 0));
+                let is_bus_event = raw.bus_job_event != 0;
+                let is_truck_active = raw.job_active == 1;
+                let is_truck_event = raw.job_event != 0;
 
-                let cargo_mass = if is_bus {
-                    let pax = if raw.bus.valid == 1 && raw.bus.source_entering_passengers_planned > 0 {
-                        raw.bus.source_entering_passengers_planned
-                    } else if raw.passengers_entering_planned > 0 {
-                        raw.passengers_entering_planned
+                let has_active_job = is_truck_active || is_bus_session;
+                let has_job_event = is_truck_event || is_bus_event;
+
+                if has_active_job || has_job_event {
+                    let raw_cargo_name = read_cstr(&raw.job_cargo_name);
+                    let raw_cargo_id = read_cstr(&raw.job_cargo_id);
+                    let is_bus = is_bus_session || is_bus_event || raw.bus_job_active == 1 || raw_cargo_name == "Passengers" || raw_cargo_id == "passengers";
+                    let cargo_name = if is_bus {
+                        "Passengers".to_string()
+                    } else if !raw_cargo_name.is_empty() {
+                        raw_cargo_name
                     } else {
-                        0
+                        "Cargo".to_string()
                     };
-                    if pax > 0 {
-                        pax.saturating_mul(75) as f32
+                    let cargo_id = if is_bus && raw_cargo_id.is_empty() { "passengers".to_string() } else { raw_cargo_id };
+
+                    let cargo_mass = if is_bus {
+                        let pax = if raw.bus.valid == 1 && raw.bus.source_entering_passengers_planned > 0 {
+                            raw.bus.source_entering_passengers_planned
+                        } else if raw.passengers_entering_planned > 0 {
+                            raw.passengers_entering_planned
+                        } else {
+                            0
+                        };
+                        if pax > 0 {
+                            pax.saturating_mul(75) as f32
+                        } else {
+                            raw.job_cargo_mass
+                        }
                     } else {
                         raw.job_cargo_mass
-                    }
-                } else {
-                    raw.job_cargo_mass
-                };
+                    };
 
-                let planned_distance = if raw.job_planned_distance_km > 0.0 {
-                    raw.job_planned_distance_km
-                } else if is_bus && raw.navigation_distance > 0.0 {
-                    raw.navigation_distance / 1000.0
-                } else {
-                    0.0
-                };
+                    let planned_distance = if raw.job_planned_distance_km > 0.0 {
+                        raw.job_planned_distance_km
+                    } else if is_bus && raw.navigation_distance > 0.0 {
+                        raw.navigation_distance / 1000.0
+                    } else {
+                        0.0
+                    };
 
-                let job_market_str = read_cstr(&raw.job_market);
-                let market = if !job_market_str.is_empty() {
-                    job_market_str
-                } else if is_bus {
-                    let bm = read_cstr(&raw.bus_job_market);
-                    if !bm.is_empty() { bm } else { "coach".to_string() }
-                } else {
-                    "".to_string()
-                };
+                    let job_market_str = read_cstr(&raw.job_market);
+                    let market = if !job_market_str.is_empty() {
+                        job_market_str
+                    } else if is_bus {
+                        let bm = read_cstr(&raw.bus_job_market);
+                        if !bm.is_empty() { bm } else { "coach".to_string() }
+                    } else {
+                        "".to_string()
+                    };
 
-                // As requested: Use the exact same income and revenue channels for both coaches and trucks
-                let income = if raw.job_income > 0 {
-                    raw.job_income as u64
-                } else {
-                    raw.job_revenue
-                };
-                let revenue = raw.job_revenue;
+                    // Use the exact same income and revenue channels for both coaches and trucks
+                    let income = if raw.job_income > 0 {
+                        raw.job_income as u64
+                    } else {
+                        raw.job_revenue
+                    };
+                    let revenue = raw.job_revenue;
 
-                let cargo_event = if raw.job_active == 1 {
-                    0
-                } else if is_bus {
-                    raw.bus_job_event
-                } else {
-                    raw.job_event
-                };
+                    let cargo_event = if has_active_job && !has_job_event {
+                        0
+                    } else if is_bus && raw.bus_job_event != 0 {
+                        raw.bus_job_event
+                    } else {
+                        raw.job_event
+                    };
 
-                Some(JobInfo {
-                    active: raw.job_active == 1,
-                    cargo: cargo_name,
-                    cargo_id,
-                    source: read_cstr(&raw.job_source_city),
-                    destination: read_cstr(&raw.job_destination_city),
-                    distance_km: raw.job_distance_driven_km, // Map precision distance
-                    income,
-                    cargo_damage: if is_bus { 0.0 } else { raw.job_cargo_damage_initial * 100.0 },
-                    cargo_damage_live: if is_bus { 0.0 } else { raw.job_cargo_damage * 100.0 },
-                    cargo_mass,
-                    cargo_event,
-                    cargo_accessory_id: if is_bus { "".into() } else { read_cstr(&raw.cargo_accessory_id) },
-                    planned_distance,
-                    market,
-                    is_special: if is_bus { false } else { raw.job_is_special == 1 },
-                    revenue,
-                    xp: raw.job_xp,
-                    auto_park: if is_bus { false } else { raw.job_auto_park_used == 1 },
-                    auto_load: if is_bus { false } else { raw.job_auto_load_used == 1 },
-                })
-            } else if raw.bus.valid == 1 && (raw.bus.stages_count > 0 || raw.bus.source_entering_passengers_planned > 0 || raw.bus.source_stop.name[0] != 0) {
-                Some(JobInfo {
-                    active: true,
-                    cargo: "Passengers".into(),
-                    cargo_id: "passengers".into(),
-                    source: read_cstr(&raw.bus.source_stop.name),
-                    destination: read_cstr(&raw.bus.destination_stop.name),
-                    distance_km: raw.job_distance_driven_km,
-                    income: if raw.job_income > 0 { raw.job_income as u64 } else { raw.job_revenue },
-                    cargo_damage: 0.0,
-                    cargo_damage_live: 0.0,
-                    cargo_mass: (raw.bus.source_entering_passengers_planned.saturating_mul(75)) as f32,
-                    cargo_event: if raw.bus_job_active == 1 { 0 } else { raw.bus_job_event },
-                    cargo_accessory_id: "".into(),
-                    planned_distance: if raw.job_planned_distance_km > 0.0 { raw.job_planned_distance_km } else { raw.navigation_distance / 1000.0 },
-                    market: {
-                        let m = read_cstr(&raw.bus.job_market);
-                        if !m.is_empty() { m } else { "coach".into() }
-                    },
-                    is_special: false,
-                    revenue: raw.job_revenue,
-                    xp: raw.job_xp,
-                    auto_park: false,
-                    auto_load: false,
-                })
-            } else if raw.bus_job_active == 1 {
-                Some(JobInfo {
-                    active: true,
-                    cargo: "Passengers".into(),
-                    cargo_id: "passengers".into(),
-                    source: read_cstr(&raw.source_stop_name),
-                    destination: read_cstr(&raw.dest_stop_name),
-                    distance_km: raw.job_distance_driven_km,
-                    income: if raw.job_income > 0 { raw.job_income as u64 } else { raw.job_revenue },
-                    cargo_damage: 0.0,
-                    cargo_damage_live: 0.0,
-                    cargo_mass: (raw.passengers_entering_planned.saturating_mul(75)) as f32,
-                    cargo_event: if raw.bus_job_active == 1 { 0 } else { raw.bus_job_event },
-                    cargo_accessory_id: "".into(),
-                    planned_distance: if raw.job_planned_distance_km > 0.0 { raw.job_planned_distance_km } else { raw.navigation_distance / 1000.0 },
-                    market: {
-                        let m = read_cstr(&raw.bus_job_market);
-                        if !m.is_empty() { m } else { "coach".into() }
-                    },
-                    is_special: false,
-                    revenue: raw.job_revenue,
-                    xp: raw.job_xp,
-                    auto_park: false,
-                    auto_load: false,
-                })
-            } else {
-                None
+                    let source = if is_bus && raw.bus.valid == 1 && raw.bus.source_stop.name[0] != 0 {
+                        read_cstr(&raw.bus.source_stop.name)
+                    } else if is_bus && raw.source_stop_name[0] != 0 {
+                        read_cstr(&raw.source_stop_name)
+                    } else {
+                        read_cstr(&raw.job_source_city)
+                    };
+
+                    let destination = if is_bus && raw.bus.valid == 1 && raw.bus.destination_stop.name[0] != 0 {
+                        read_cstr(&raw.bus.destination_stop.name)
+                    } else if is_bus && raw.dest_stop_name[0] != 0 {
+                        read_cstr(&raw.dest_stop_name)
+                    } else {
+                        read_cstr(&raw.job_destination_city)
+                    };
+
+                    Some(JobInfo {
+                        active: has_active_job && !has_job_event,
+                        cargo: cargo_name,
+                        cargo_id,
+                        source,
+                        destination,
+                        distance_km: raw.job_distance_driven_km, // Map precision distance
+                        income,
+                        cargo_damage: if is_bus { 0.0 } else { (raw.job_cargo_damage_initial.max(raw.job_cargo_damage).max(raw.trailer_wear_chassis[0])) * 100.0 },
+                        cargo_damage_live: if is_bus { 0.0 } else { (raw.job_cargo_damage.max(raw.trailer_wear_chassis[0])) * 100.0 },
+                        cargo_mass,
+                        cargo_event,
+                        cargo_accessory_id: if is_bus { "".into() } else { read_cstr(&raw.cargo_accessory_id) },
+                        planned_distance,
+                        market,
+                        is_special: if is_bus { false } else { raw.job_is_special == 1 },
+                        revenue,
+                        xp: raw.job_xp,
+                        auto_park: if is_bus { false } else { raw.job_auto_park_used == 1 },
+                        auto_load: if is_bus { false } else { raw.job_auto_load_used == 1 },
+                    })
+                } else {
+                    None
+                }
             },
             bus_job: if raw.bus.valid == 1 {
                 Some(BusJobInfo {
-                    active: raw.bus.stages_count > 0 || raw.bus.source_entering_passengers_planned > 0 || raw.bus.source_stop.name[0] != 0,
+                    active: raw.bus_job_active == 1 || (raw.bus.job_completed == 0 && raw.bus.job_cancelled == 0 && (raw.bus.stages_count > 0 || raw.bus.source_entering_passengers_planned > 0 || raw.bus.source_stop.name[0] != 0)),
                     valid: true,
                     event: raw.bus_job_event,
                     finished_count: raw.bus_jobs_finished_count,
@@ -1027,7 +1100,8 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                 toll_count: raw.event_toll_count,
                 fuel_count: raw.event_fuel_count,
                 repair_count: raw.event_repair_count,
-                job_event: if raw.job_active == 1 { 0 } else { raw.job_event },
+                last_refuel_amount: raw.last_refuel_amount,
+                job_event: if raw.job_active == 1 || raw.bus_job_active == 1 { 0 } else if raw.bus_job_event != 0 { raw.bus_job_event } else { raw.job_event },
             },
         })
     }

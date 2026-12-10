@@ -3,16 +3,13 @@ import { GlassCard } from '@/components/layout/GlassCard';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { useTruckersMP, TMPEvent } from '@/hooks/useTruckersMP';
-import { useEventReminders, CalendarEvent as ReminderEvent } from '@/hooks/useEventReminders';
-import { useUIStore } from '@/stores/appStore';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { supabase } from '@/integrations/supabase/client';
+import { useCombinedEventsQuery } from '@/hooks/useCombinedEvents';
+import { useEventReminders } from '@/hooks/useEventReminders';
+import { useQueryClient } from '@tanstack/react-query';
 import { isTauri } from '@/lib/tauri';
 import { toast } from 'sonner';
 import { format, parseISO, isSameDay, startOfMonth, endOfMonth, eachDayOfInterval, addMonths, subMonths, getDay, isToday, isSameMonth } from 'date-fns';
 import {
-  Calendar,
   Download,
   RefreshCw,
   MapPin,
@@ -25,34 +22,18 @@ import {
   ExternalLink,
   Bell,
   BellOff,
-  X,
   Gamepad2
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-
-interface VTCEvent {
-  id: string;
-  title: string;
-  description: string | null;
-  event_type: string;
-  game: string;
-  departure_city: string;
-  departure_location: string | null;
-  arrival_city: string;
-  arrival_location: string | null;
-  start_time: string;
-  meetup_time: string | null;
-  server_name: string | null;
-  status: string;
-  banner_url: string | null;
-}
+import { EventPlatform } from '@/types/events';
 
 interface CalendarEvent {
   id: string;
   title: string;
   start: Date;
   end?: Date;
-  type: 'tmp' | 'vtc';
+  type: 'tmp' | 'vtc' | 'trucklinemp';
+  platform: EventPlatform;
   game: string;
   departure: string;
   arrival: string;
@@ -64,146 +45,91 @@ interface CalendarEvent {
 }
 
 export default function CalendarPage() {
-  const { getEvents, getVTCEvents, loading: tmpLoading } = useTruckersMP();
-  const { hasReminder, toggleReminder, reminderEvents, permission, requestPermission } = useEventReminders();
-  const notificationsEnabled = useUIStore((s) => s.notificationsEnabled);
-  const setNotificationsEnabled = useUIStore((s) => s.setNotificationsEnabled);
-  
+  const { hasReminder, toggleReminder, reminderEvents } = useEventReminders();
   const queryClient = useQueryClient();
-
-  // Fetch TMP events (cached 2 min)
-  const { data: tmpEvents = [] } = useQuery<TMPEvent[]>({
-    queryKey: ['calendarTmpEvents'],
-    queryFn: async () => {
-      const events = await getEvents();
-      if (Array.isArray(events)) return events;
-      if (events && typeof events === 'object' && 'response' in events) return (events as any).response || [];
-      return [];
-    },
-    staleTime: 120_000,
-  });
-
-  // Fetch VTC events (internal + TMP-hosted, cached 60s)
-  const { data: vtcEvents = [], isLoading: loading } = useQuery<VTCEvent[]>({
-    queryKey: ['calendarVtcEvents'],
-    queryFn: async () => {
-      const [supabaseResponse, tmpVtcEventsData] = await Promise.all([
-        supabase.from('vtc_events').select('*').order('start_time', { ascending: true }),
-        getVTCEvents().catch(() => [])
-      ]);
-      const internalEvents = supabaseResponse.data || [];
-      const externalEvents = (tmpVtcEventsData || []).map((event: any) => {
-        let formattedStartTime = (event.startAt || event.start_at || new Date().toISOString()).replace(' ', 'T');
-        if (formattedStartTime && !formattedStartTime.endsWith('Z') && !formattedStartTime.includes('+')) formattedStartTime += 'Z';
-        return {
-          id: `tmp-vtc-${event.id}`,
-          title: event.name || 'Unknown Event',
-          description: event.description || '',
-          event_type: event.event_type?.key || 'convoy',
-          game: event.game || 'ETS2',
-          departure_city: event.departure?.city || 'Unknown',
-          departure_location: event.departure?.location || null,
-          arrival_city: event.arrive?.city || 'Unknown',
-          arrival_location: event.arrive?.location || null,
-          start_time: formattedStartTime,
-          meetup_time: null,
-          server_name: event.server?.name || null,
-          status: new Date(formattedStartTime) > new Date() ? 'upcoming' : 'completed',
-          banner_url: event.banner || null,
-        };
-      });
-      const now = new Date();
-      const combined = [
-        ...internalEvents.map(e => ({ ...e, isInternal: true })),
-        ...externalEvents.map(e => ({ ...e, isInternal: false }))
-      ].filter(event => new Date(event.start_time).getTime() >= now.getTime());
-
-      return combined as VTCEvent[];
-    },
-    staleTime: 60_000,
-  });
+  const { data: eventsData, isLoading: loading, isFetching } = useCombinedEventsQuery();
 
   const [currentMonth, setCurrentMonth] = useState<Date>(new Date());
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
 
-  // Convert events to unified calendar format
   const calendarEvents = useMemo((): CalendarEvent[] => {
-    const events: CalendarEvent[] = [];
+    const now = Date.now();
+    const all = eventsData?.allEvents || [];
 
-    // Add TMP events
-    tmpEvents.forEach((event) => {
-      events.push({
-        id: `tmp-${event.id}`,
-        title: event.name,
-        start: parseISO(event.startAt),
-        type: 'tmp',
-        game: event.game,
-        departure: `${event.departure.city}${event.departure.location ? `, ${event.departure.location}` : ''}`,
-        arrival: `${event.arrive.city}${event.arrive.location ? `, ${event.arrive.location}` : ''}`,
-        description: event.description,
-        url: `https://truckersmp.com/events/${event.id}`,
-        attendees: event.attendances.confirmed,
-        server: event.server?.name,
-        banner: event.banner
-      });
-    });
+    return all
+      .filter((event) => {
+        if (event.status === 'cancelled') return false;
+        // Keep past TMP attending events within 2-month window if already returned, or upcoming VTC events
+        if (event.scope === 'vtc_hosted') {
+          return new Date(event.startTime).getTime() >= now;
+        }
+        return true;
+      })
+      .map((event) => {
+        const reminderType: CalendarEvent['type'] =
+          event.platform === 'trucklinemp'
+            ? 'trucklinemp'
+            : event.platform === 'truckersmp' && event.scope === 'vtc_attending'
+              ? 'tmp'
+              : 'vtc';
 
-    // Add VTC events
-    vtcEvents.forEach((event) => {
-      const startTime = (event.start_time || new Date().toISOString()).replace(' ', 'T');
-      events.push({
-        id: event.id.startsWith?.('tmp-vtc') ? event.id : `vtc-${event.id}`,
-        title: event.title,
-        start: parseISO(startTime),
-        type: 'vtc',
-        game: event.game,
-        departure: event.departure_city,
-        arrival: event.arrival_city,
-        description: event.description || undefined,
-        server: event.server_name || undefined,
-        banner: event.banner_url || undefined
-      });
-    });
+        return {
+          id: event.id,
+          title: event.title,
+          start: parseISO(event.startTime),
+          type: reminderType,
+          platform: event.platform,
+          game: event.game,
+          departure: `${event.departureCity}${event.departureLocation ? `, ${event.departureLocation}` : ''}`,
+          arrival: `${event.arrivalCity}${event.arrivalLocation ? `, ${event.arrivalLocation}` : ''}`,
+          description: event.description || undefined,
+          url: event.externalUrl || undefined,
+          attendees: event.participantCount,
+          server: event.serverName || undefined,
+          banner: event.bannerUrl || undefined,
+        };
+      })
+      .sort((a, b) => a.start.getTime() - b.start.getTime());
+  }, [eventsData?.allEvents]);
 
-    return events.sort((a, b) => a.start.getTime() - b.start.getTime());
-  }, [tmpEvents, vtcEvents]);
+  const tmpCount = useMemo(
+    () => calendarEvents.filter((e) => e.platform === 'truckersmp').length,
+    [calendarEvents]
+  );
+  const tlmpCount = useMemo(
+    () => calendarEvents.filter((e) => e.platform === 'trucklinemp').length,
+    [calendarEvents]
+  );
 
-  // Get events for a specific day
-  const getEventsForDay = useCallback((day: Date) => {
-    return calendarEvents.filter((event) => isSameDay(event.start, day));
-  }, [calendarEvents]);
+  const getEventsForDay = useCallback(
+    (day: Date) => calendarEvents.filter((event) => isSameDay(event.start, day)),
+    [calendarEvents]
+  );
 
-  // Generate calendar days
   const calendarDays = useMemo(() => {
     const monthStart = startOfMonth(currentMonth);
     const monthEnd = endOfMonth(currentMonth);
     const days = eachDayOfInterval({ start: monthStart, end: monthEnd });
-    
-    // Add padding days at the start
+
     const startPadding = getDay(monthStart);
     const paddingDays: (Date | null)[] = Array(startPadding).fill(null);
-    
-    // Add padding days at the end to complete the grid
+
     const totalCells = Math.ceil((days.length + startPadding) / 7) * 7;
     const endPadding = totalCells - days.length - startPadding;
     const endPaddingDays: (Date | null)[] = Array(endPadding).fill(null);
-    
+
     return [...paddingDays, ...days, ...endPaddingDays];
   }, [currentMonth]);
 
-  // Generate ICS content for calendar download
   const generateICSContent = useCallback(() => {
-    const formatICSDate = (date: Date): string => {
-      return format(date, "yyyyMMdd'T'HHmmss'Z'");
-    };
+    const formatICSDate = (date: Date): string => format(date, "yyyyMMdd'T'HHmmss'Z'");
 
-    const escapeICS = (text: string): string => {
-      return text
+    const escapeICS = (text: string): string =>
+      text
         .replace(/\\/g, '\\\\')
         .replace(/;/g, '\\;')
         .replace(/,/g, '\\,')
         .replace(/\n/g, '\\n');
-    };
 
     let icsContent = [
       'BEGIN:VCALENDAR',
@@ -219,7 +145,13 @@ export default function CalendarPage() {
       const uid = `${event.id}@methvtc.hub`;
       const startDate = formatICSDate(event.start);
       const endDate = formatICSDate(new Date(event.start.getTime() + 2 * 60 * 60 * 1000));
-      
+      const category =
+        event.platform === 'truckersmp'
+          ? 'TruckersMP Event'
+          : event.platform === 'trucklinemp'
+            ? 'TrucklineMP Event'
+            : 'VTC Convoy';
+
       const eventLines = [
         'BEGIN:VEVENT',
         `UID:${uid}`,
@@ -229,7 +161,7 @@ export default function CalendarPage() {
         `SUMMARY:${escapeICS(event.title)}`,
         `DESCRIPTION:${escapeICS(`Game: ${event.game}\\nRoute: ${event.departure} → ${event.arrival}${event.description ? '\\n\\n' + event.description : ''}`)}`,
         `LOCATION:${escapeICS(event.departure)}`,
-        `CATEGORIES:${event.type === 'tmp' ? 'TruckersMP Event' : 'VTC Convoy'}`
+        `CATEGORIES:${category}`
       ];
 
       if (event.url) {
@@ -244,7 +176,6 @@ export default function CalendarPage() {
     return icsContent.join('\r\n');
   }, [calendarEvents]);
 
-  // Download calendar file
   const handleDownloadCalendar = useCallback(async () => {
     if (calendarEvents.length === 0) {
       toast.error('No events to export');
@@ -254,7 +185,6 @@ export default function CalendarPage() {
     const icsContent = generateICSContent();
 
     try {
-      // Check if running within a Tauri webview
       if (isTauri()) {
         const { save } = await import('@tauri-apps/plugin-dialog');
         const { writeTextFile } = await import('@tauri-apps/plugin-fs');
@@ -274,7 +204,6 @@ export default function CalendarPage() {
       console.warn('Tauri save failed, falling back to browser download', e);
     }
 
-    // Fallback for standard web browsers
     const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -296,19 +225,7 @@ export default function CalendarPage() {
   };
 
   const navigateMonth = (direction: 'prev' | 'next') => {
-    if (direction === 'prev') {
-      setCurrentMonth(subMonths(currentMonth, 1));
-    } else {
-      setCurrentMonth(addMonths(currentMonth, 1));
-    }
-  };
-
-  const goToToday = () => {
-    setCurrentMonth(new Date());
-  };
-
-  const handleEventClick = (event: CalendarEvent) => {
-    setSelectedEvent(event);
+    setCurrentMonth(direction === 'prev' ? subMonths(currentMonth, 1) : addMonths(currentMonth, 1));
   };
 
   const handleToggleReminder = (event: CalendarEvent) => {
@@ -323,6 +240,16 @@ export default function CalendarPage() {
     });
   };
 
+  const getDayPillStyle = (platform: EventPlatform) => {
+    if (platform === 'truckersmp') {
+      return 'bg-blue-500/30 text-blue-300 hover:bg-blue-500/50';
+    }
+    if (platform === 'trucklinemp') {
+      return 'bg-emerald-500/30 text-emerald-300 hover:bg-emerald-500/50';
+    }
+    return 'bg-primary/30 text-primary hover:bg-primary/50';
+  };
+
   return (
     <>
       <div className="space-y-6">
@@ -331,20 +258,17 @@ export default function CalendarPage() {
           <div>
             <h1 className="text-3xl font-bold gradient-text">Event Calendar</h1>
             <p className="text-muted-foreground mt-1">
-              View all TruckersMP and VTC events
+              View all TruckersMP, TrucklineMP & VTC events
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
-              onClick={() => {
-                queryClient.invalidateQueries({ queryKey: ['calendarVtcEvents'] });
-                queryClient.invalidateQueries({ queryKey: ['calendarTmpEvents'] });
-              }}
-              disabled={loading || tmpLoading}
+              onClick={() => queryClient.invalidateQueries({ queryKey: ['combinedEvents'] })}
+              disabled={loading || isFetching}
               className="gap-2"
             >
-              <RefreshCw size={18} className={loading || tmpLoading ? 'animate-spin' : ''} />
+              <RefreshCw size={18} className={loading || isFetching ? 'animate-spin' : ''} />
               Refresh
             </Button>
             <Button
@@ -365,12 +289,12 @@ export default function CalendarPage() {
             <div className="text-sm text-muted-foreground">Total Events</div>
           </GlassCard>
           <GlassCard className="p-4 text-center">
-            <div className="text-2xl font-bold text-blue-400">{tmpEvents.length}</div>
-            <div className="text-sm text-muted-foreground">TMP Events</div>
+            <div className="text-2xl font-bold text-blue-400">{tmpCount}</div>
+            <div className="text-sm text-muted-foreground">TruckersMP</div>
           </GlassCard>
           <GlassCard className="p-4 text-center">
-            <div className="text-2xl font-bold text-primary">{vtcEvents.length}</div>
-            <div className="text-sm text-muted-foreground">VTC Events</div>
+            <div className="text-2xl font-bold text-emerald-400">{tlmpCount}</div>
+            <div className="text-sm text-muted-foreground">TrucklineMP</div>
           </GlassCard>
           <GlassCard className="p-4 text-center">
             <div className="text-2xl font-bold text-amber-400">{reminderEvents.length}</div>
@@ -380,17 +304,12 @@ export default function CalendarPage() {
 
         {/* Full Calendar */}
         <GlassCard className="p-4 md:p-6 overflow-hidden">
-          {/* Calendar Header */}
           <div className="flex items-center justify-between mb-6">
-            <Button
-              variant="outline"
-              onClick={() => navigateMonth('prev')}
-              className="gap-2"
-            >
+            <Button variant="outline" onClick={() => navigateMonth('prev')} className="gap-2">
               <ChevronLeft size={18} />
               <span className="hidden sm:inline">Previous</span>
             </Button>
-            
+
             <div className="flex items-center gap-4">
               <h2 className="text-xl md:text-2xl font-bold text-primary">
                 {format(currentMonth, 'MMMM yyyy')}
@@ -398,36 +317,27 @@ export default function CalendarPage() {
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={goToToday}
+                onClick={() => setCurrentMonth(new Date())}
                 className="text-muted-foreground hover:text-foreground"
               >
                 Today
               </Button>
             </div>
-            
-            <Button
-              variant="outline"
-              onClick={() => navigateMonth('next')}
-              className="gap-2"
-            >
+
+            <Button variant="outline" onClick={() => navigateMonth('next')} className="gap-2">
               <span className="hidden sm:inline">Next</span>
               <ChevronRight size={18} />
             </Button>
           </div>
 
-          {/* Day Headers */}
           <div className="grid grid-cols-7 border-b border-border/50 mb-2">
             {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
-              <div
-                key={day}
-                className="py-3 text-center text-sm font-semibold text-primary"
-              >
+              <div key={day} className="py-3 text-center text-sm font-semibold text-primary">
                 {day}
               </div>
             ))}
           </div>
 
-          {/* Calendar Grid */}
           {loading ? (
             <div className="flex items-center justify-center py-20">
               <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -438,35 +348,35 @@ export default function CalendarPage() {
                 const dayEvents = day ? getEventsForDay(day) : [];
                 const isCurrentMonth = day ? isSameMonth(day, currentMonth) : false;
                 const isTodayDate = day ? isToday(day) : false;
-                
+
                 return (
                   <div
                     key={index}
                     className={cn(
-                      "min-h-[100px] md:min-h-[120px] border-r border-b border-border/30 p-1 md:p-2 transition-colors",
-                      !isCurrentMonth && "bg-muted/20",
-                      isTodayDate && "bg-primary/10 ring-2 ring-primary/50 ring-inset"
+                      'min-h-[100px] md:min-h-[120px] border-r border-b border-border/30 p-1 md:p-2 transition-colors',
+                      !isCurrentMonth && 'bg-muted/20',
+                      isTodayDate && 'bg-primary/10 ring-2 ring-primary/50 ring-inset'
                     )}
                   >
                     {day && (
                       <>
-                        <div className={cn(
-                          "text-right text-sm font-medium mb-1",
-                          !isCurrentMonth && "text-muted-foreground/50",
-                          isTodayDate && "text-primary font-bold"
-                        )}>
+                        <div
+                          className={cn(
+                            'text-right text-sm font-medium mb-1',
+                            !isCurrentMonth && 'text-muted-foreground/50',
+                            isTodayDate && 'text-primary font-bold'
+                          )}
+                        >
                           {format(day, 'd')}
                         </div>
                         <div className="space-y-1 overflow-hidden">
                           {dayEvents.slice(0, 3).map((event) => (
                             <button
                               key={event.id}
-                              onClick={() => handleEventClick(event)}
+                              onClick={() => setSelectedEvent(event)}
                               className={cn(
-                                "w-full text-left text-[10px] md:text-xs px-1.5 py-1 rounded truncate transition-all hover:opacity-80 cursor-pointer",
-                                event.type === 'tmp'
-                                  ? "bg-blue-500/30 text-blue-300 hover:bg-blue-500/50"
-                                  : "bg-primary/30 text-primary hover:bg-primary/50"
+                                'w-full text-left text-[10px] md:text-xs px-1.5 py-1 rounded truncate transition-all hover:opacity-80 cursor-pointer',
+                                getDayPillStyle(event.platform)
                               )}
                               title={event.title}
                             >
@@ -477,7 +387,7 @@ export default function CalendarPage() {
                           ))}
                           {dayEvents.length > 3 && (
                             <button
-                              onClick={() => day && handleEventClick(dayEvents[0])}
+                              onClick={() => day && setSelectedEvent(dayEvents[0])}
                               className="w-full text-[10px] md:text-xs text-muted-foreground hover:text-foreground text-center py-0.5"
                             >
                               +{dayEvents.length - 3} more
@@ -500,7 +410,11 @@ export default function CalendarPage() {
             </div>
             <div className="flex items-center gap-2">
               <div className="w-4 h-4 rounded bg-blue-500/30" />
-              <span className="text-muted-foreground">TMP Events</span>
+              <span className="text-muted-foreground">TruckersMP</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-4 h-4 rounded bg-emerald-500/30" />
+              <span className="text-muted-foreground">TrucklineMP</span>
             </div>
             <div className="flex items-center gap-2">
               <div className="w-4 h-4 rounded ring-2 ring-primary/50" />
@@ -518,7 +432,7 @@ export default function CalendarPage() {
             <div className="flex-1 text-center md:text-left">
               <h3 className="font-semibold text-lg">Sync with Your Calendar</h3>
               <p className="text-muted-foreground mt-1">
-                Download the .ics file and import it into Apple Calendar, Google Calendar, Outlook, or any other calendar app. 
+                Download the .ics file and import it into Apple Calendar, Google Calendar, Outlook, or any other calendar app.
                 All events will be automatically added to your calendar.
               </p>
             </div>
@@ -543,15 +457,20 @@ export default function CalendarPage() {
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex-1">
                     <div className="flex items-center gap-2 mb-2">
-                      <Badge 
-                        variant="outline" 
-                        className={selectedEvent.type === 'tmp' 
-                          ? 'bg-blue-500/20 text-blue-400 border-blue-500/40' 
-                          : 'bg-primary/20 text-primary border-primary/40'
+                      <Badge
+                        variant="outline"
+                        className={
+                          selectedEvent.platform === 'truckersmp'
+                            ? 'bg-blue-500/20 text-blue-400 border-blue-500/40'
+                            : selectedEvent.platform === 'trucklinemp'
+                              ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                              : 'bg-primary/20 text-primary border-primary/40'
                         }
                       >
-                        {selectedEvent.type === 'tmp' ? (
+                        {selectedEvent.platform === 'truckersmp' ? (
                           <><Globe size={12} className="mr-1" /> TruckersMP</>
+                        ) : selectedEvent.platform === 'trucklinemp' ? (
+                          <><Globe size={12} className="mr-1" /> TrucklineMP</>
                         ) : (
                           <><Truck size={12} className="mr-1" /> VTC Event</>
                         )}
@@ -568,8 +487,8 @@ export default function CalendarPage() {
 
               {selectedEvent.banner && (
                 <div className="w-full h-40 rounded-lg overflow-hidden bg-muted">
-                  <img 
-                    src={selectedEvent.banner} 
+                  <img
+                    src={selectedEvent.banner}
                     alt={selectedEvent.title}
                     className="w-full h-full object-cover"
                     onError={(e) => {
@@ -588,7 +507,7 @@ export default function CalendarPage() {
                       <div className="text-muted-foreground">{format(selectedEvent.start, 'HH:mm')} UTC</div>
                     </div>
                   </div>
-                  
+
                   <div className="flex items-start gap-3 text-sm">
                     <MapPin size={18} className="text-primary shrink-0 mt-0.5" />
                     <div>
@@ -631,11 +550,11 @@ export default function CalendarPage() {
 
                 <div className="flex gap-2 pt-2">
                   <Button
-                    variant={hasReminder(selectedEvent.id) ? "default" : "outline"}
+                    variant={hasReminder(selectedEvent.id) ? 'default' : 'outline'}
                     onClick={() => handleToggleReminder(selectedEvent)}
                     className={cn(
-                      "flex-1 gap-2",
-                      hasReminder(selectedEvent.id) && "bg-red-500 hover:bg-red-600"
+                      'flex-1 gap-2',
+                      hasReminder(selectedEvent.id) && 'bg-red-500 hover:bg-red-600'
                     )}
                   >
                     {hasReminder(selectedEvent.id) ? (
@@ -644,7 +563,7 @@ export default function CalendarPage() {
                       <><BellOff size={18} /> Set Reminder</>
                     )}
                   </Button>
-                  
+
                   {selectedEvent.url && (
                     <Button variant="outline" asChild className="gap-2">
                       <a href={selectedEvent.url} target="_blank" rel="noopener noreferrer">

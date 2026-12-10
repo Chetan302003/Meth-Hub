@@ -24,6 +24,8 @@ import Announcements from "./pages/Announcements";
 import Events from "./pages/Events";
 import CalendarPage from "./pages/Calendar";
 import Telemetry from "./pages/Telemetry";
+import { Overlay } from "./pages/Overlay";
+import { OverlayWindow } from "./pages/OverlayWindow";
 
 import { AuthProvider, useAuth } from "@/hooks/useAuth";
 import { TelemetryProvider } from "@/contexts/TelemetryContext";
@@ -83,6 +85,7 @@ import { useBrightness } from "@/hooks/useBrightness";
 import { usePresence } from "@/hooks/usePresence";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { supabase } from "@/integrations/supabase/client";
+import { isOverlayActive, setOverlayActive, syncOverlayToggleHotkey } from "@/lib/overlayManager";
 
 function GlobalHooks() {
   useDiscordRpc();
@@ -90,6 +93,14 @@ function GlobalHooks() {
   
   const { user } = useAuth();
   usePresence(user?.id);
+
+  // Initialize overlay window and global hotkey on startup
+  useEffect(() => {
+    syncOverlayToggleHotkey();
+    if (isOverlayActive()) {
+      setOverlayActive(true);
+    }
+  }, []);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -160,13 +171,39 @@ function AppRoutes() {
         <Route path="/events" element={<Events />} />
         <Route path="/calendar" element={<CalendarPage />} />
         <Route path="/telemetry" element={<Telemetry />} />
+        <Route path="/overlay" element={<Overlay />} />
         <Route path="/developer" element={<DeveloperPanel />} />
         <Route path="/settings" element={<Settings />} />
       </Route>
       
+      {/* Standalone Transparent Overlay Window */}
+      <Route path="/overlay-window" element={<OverlayWindow />} />
+      
       {/* 404 */}
       <Route path="*" element={<NotFound />} />
     </Routes>
+  );
+}
+
+function MainShell() {
+  const location = useLocation();
+  const isOverlayWindow = location.pathname === '/overlay-window';
+
+  if (isOverlayWindow) {
+    return (
+      <div className="w-screen h-screen overflow-hidden bg-transparent">
+        <AppRoutes />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-aura-dark text-white flex flex-col">
+      <Titlebar />
+      <main className="flex-1 pt-10">
+        <AppRoutes />
+      </main>
+    </div>
   );
 }
 
@@ -175,23 +212,15 @@ const App = () => (
     <TooltipProvider>
       <Toaster />
       <Sonner />
-{/* This wrapper ensures the Titlebar is always present 
-        and the content is pushed down so it's not hidden.
-      */}
-      <div className="min-h-screen bg-aura-dark text-white flex flex-col">
-        <Titlebar />
-        <main className="flex-1 pt-10">
-          <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-            <AuthProvider>
-              <TelemetryProvider>
-                <GlobalHooks />
-                <AppTelemetryTracker />
-                <AppRoutes />
-              </TelemetryProvider>
-            </AuthProvider>
-          </HashRouter>
-        </main>
-      </div>
+      <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <AuthProvider>
+          <TelemetryProvider>
+            <GlobalHooks />
+            <AppTelemetryTracker />
+            <MainShell />
+          </TelemetryProvider>
+        </AuthProvider>
+      </HashRouter>
     </TooltipProvider>
   </QueryClientProvider>
 );

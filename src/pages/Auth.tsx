@@ -22,14 +22,17 @@ const signupSchema = z.object({
   email: z.string().email('Please enter a valid email'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
   confirmPassword: z.string(),
-  tmpId: z.string().optional(),
 }).refine(data => data.password === data.confirmPassword, {
   message: "Passwords don't match",
   path: ['confirmPassword'],
 });
 
-const resetPasswordSchema = z.object({
+const sendOtpSchema = z.object({
   email: z.string().email('Please enter a valid email'),
+});
+
+const resetPasswordSchema = z.object({
+  otp: z.string().min(6, 'Enter the 6-digit code from your email').max(8, 'Invalid code'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
   confirmPassword: z.string(),
 }).refine(data => data.password === data.confirmPassword, {
@@ -47,6 +50,7 @@ const newPasswordSchema = z.object({
 
 type LoginForm = z.infer<typeof loginSchema>;
 type SignupForm = z.infer<typeof signupSchema>;
+type SendOtpForm = z.infer<typeof sendOtpSchema>;
 type ResetPasswordForm = z.infer<typeof resetPasswordSchema>;
 type NewPasswordForm = z.infer<typeof newPasswordSchema>;
 
@@ -56,6 +60,8 @@ export default function Auth() {
   const [view, setView] = useState<AuthView>('login');
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
   const { signIn, signUp, user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -67,12 +73,17 @@ export default function Auth() {
 
   const signupForm = useForm<SignupForm>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { username: '', email: '', password: '', confirmPassword: '', tmpId: '' },
+    defaultValues: { username: '', email: '', password: '', confirmPassword: '' },
+  });
+
+  const sendOtpForm = useForm<SendOtpForm>({
+    resolver: zodResolver(sendOtpSchema),
+    defaultValues: { email: '' },
   });
 
   const resetPasswordForm = useForm<ResetPasswordForm>({
     resolver: zodResolver(resetPasswordSchema),
-    defaultValues: { email: '', password: '', confirmPassword: '' },
+    defaultValues: { otp: '', password: '', confirmPassword: '' },
   });
 
   const newPasswordForm = useForm<NewPasswordForm>({
@@ -112,7 +123,7 @@ export default function Auth() {
     } else {
       toast({
         title: 'Welcome back!',
-        description: 'Successfully logged in to METH VTC Hub.',
+        description: 'Successfully logged in to My HUB.',
       });
       navigate('/dashboard');
     }
@@ -121,7 +132,7 @@ export default function Auth() {
 
   const handleSignup = async (data: SignupForm) => {
     setLoading(true);
-    const { error } = await signUp(data.email, data.password, data.username, data.tmpId);
+    const { error } = await signUp(data.email, data.password, data.username);
     
     if (error) {
       let message = error.message;
@@ -143,42 +154,81 @@ export default function Auth() {
     setLoading(false);
   };
 
-  const handleForgotPassword = async (data: ResetPasswordForm) => {
+  const handleSendResetOtp = async (data: SendOtpForm) => {
     setLoading(true);
-    
     try {
-      const { data: result, error } = await supabase.functions.invoke('reset-password', {
-        body: { email: data.email, password: data.password },
-      });
-      
+      const { error } = await supabase.auth.resetPasswordForEmail(data.email);
       if (error) {
         toast({
           variant: 'destructive',
-          title: 'Reset Failed',
-          description: error.message || 'Failed to reset password',
+          title: 'Failed to Send Code',
+          description: error.message,
         });
-      } else if (result?.error) {
+      } else {
+        setResetEmail(data.email);
+        setOtpSent(true);
+        toast({
+          title: 'Verification Code Sent',
+          description: `Check ${data.email} for your 6-digit recovery code.`,
+        });
+      }
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: 'Failed to Send Code',
+        description: 'An unexpected error occurred',
+      });
+    }
+    setLoading(false);
+  };
+
+  const handleForgotPassword = async (data: ResetPasswordForm) => {
+    setLoading(true);
+    try {
+      const { error: verifyError } = await supabase.auth.verifyOtp({
+        email: resetEmail,
+        token: data.otp.trim(),
+        type: 'recovery',
+      });
+
+      if (verifyError) {
+        toast({
+          variant: 'destructive',
+          title: 'Invalid or Expired Code',
+          description: verifyError.message,
+        });
+        setLoading(false);
+        return;
+      }
+
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: data.password,
+      });
+
+      if (updateError) {
         toast({
           variant: 'destructive',
           title: 'Reset Failed',
-          description: result.error,
+          description: updateError.message,
         });
       } else {
         toast({
           title: 'Password Reset!',
           description: 'Your password has been updated. You can now sign in.',
         });
-        setView('login');
+        setOtpSent(false);
+        setResetEmail('');
         resetPasswordForm.reset();
+        sendOtpForm.reset();
+        setView('login');
       }
-    } catch (err) {
+    } catch {
       toast({
         variant: 'destructive',
         title: 'Reset Failed',
         description: 'An unexpected error occurred',
       });
     }
-    
     setLoading(false);
   };
 
@@ -230,7 +280,7 @@ export default function Auth() {
             <Truck className="w-10 h-10 text-primary" />
           </div>
           {/* ===== END LOGO PLACEHOLDER ===== */}
-          <h1 className="text-3xl font-bold text-white tracking-wide">METH VTC HUB</h1>
+          <h1 className="text-3xl font-bold text-white tracking-wide">My HUB</h1>
           <p className="text-muted-foreground mt-2">Fleet Management System</p>
         </div>
 
@@ -357,16 +407,6 @@ export default function Auth() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="tmpId">TruckersMP ID (Optional)</Label>
-                <Input
-                  id="tmpId"
-                  placeholder="Your TMP ID for avatar"
-                  className="glass-input"
-                  {...signupForm.register('tmpId')}
-                />
-              </div>
-
-              <div className="space-y-2">
                 <Label htmlFor="signup-password">Password</Label>
                 <div className="relative">
                   <Input
@@ -418,12 +458,12 @@ export default function Auth() {
             </form>
           )}
 
-          {view === 'forgot-password' && (
-            <form onSubmit={resetPasswordForm.handleSubmit(handleForgotPassword)} className="space-y-6">
+          {view === 'forgot-password' && !otpSent && (
+            <form onSubmit={sendOtpForm.handleSubmit(handleSendResetOtp)} className="space-y-6">
               <div className="text-center mb-4">
                 <h2 className="text-xl font-semibold">Reset Password</h2>
                 <p className="text-muted-foreground text-sm mt-1">
-                  Enter your email and new password
+                  Enter your email to receive a 6-digit verification code
                 </p>
               </div>
 
@@ -434,10 +474,46 @@ export default function Auth() {
                   type="email"
                   placeholder="driver@meth-vtc.com"
                   className="glass-input"
-                  {...resetPasswordForm.register('email')}
+                  {...sendOtpForm.register('email')}
                 />
-                {resetPasswordForm.formState.errors.email && (
-                  <p className="text-destructive text-sm">{resetPasswordForm.formState.errors.email.message}</p>
+                {sendOtpForm.formState.errors.email && (
+                  <p className="text-destructive text-sm">{sendOtpForm.formState.errors.email.message}</p>
+                )}
+              </div>
+
+              <Button 
+                type="submit" 
+                className="w-full rounded-full neon-glow"
+                disabled={loading}
+              >
+                {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
+                Send Verification Code
+              </Button>
+            </form>
+          )}
+
+          {view === 'forgot-password' && otpSent && (
+            <form onSubmit={resetPasswordForm.handleSubmit(handleForgotPassword)} className="space-y-5">
+              <div className="text-center mb-4">
+                <h2 className="text-xl font-semibold">Verify & Reset Password</h2>
+                <p className="text-muted-foreground text-sm mt-1">
+                  Enter the code sent to <span className="text-foreground font-medium">{resetEmail}</span>
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="reset-otp">Verification Code (OTP)</Label>
+                <Input
+                  id="reset-otp"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={8}
+                  placeholder="123456"
+                  className="glass-input text-center tracking-widest font-mono text-lg"
+                  {...resetPasswordForm.register('otp')}
+                />
+                {resetPasswordForm.formState.errors.otp && (
+                  <p className="text-destructive text-sm">{resetPasswordForm.formState.errors.otp.message}</p>
                 )}
               </div>
 
@@ -484,8 +560,29 @@ export default function Auth() {
                 disabled={loading}
               >
                 {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
-                Reset Password
+                Verify & Reset Password
               </Button>
+
+              <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpSent(false);
+                    resetPasswordForm.reset();
+                  }}
+                  className="hover:text-foreground transition-colors"
+                >
+                  Change email
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleSendResetOtp({ email: resetEmail })}
+                  className="text-primary hover:underline disabled:opacity-50"
+                >
+                  Resend code
+                </button>
+              </div>
             </form>
           )}
 
