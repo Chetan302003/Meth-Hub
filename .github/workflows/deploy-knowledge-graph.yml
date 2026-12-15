@@ -51,6 +51,12 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/.ua/code-lessons.json" ]; then
             cp "$GITHUB_WORKSPACE/.ua/code-lessons.json" packages/dashboard/public/code-lessons.json
           fi
+          if [ -f "$GITHUB_WORKSPACE/.ua/meta.json" ]; then
+            cp "$GITHUB_WORKSPACE/.ua/meta.json" packages/dashboard/public/meta.json
+          fi
+          if [ -f "$GITHUB_WORKSPACE/.ua/config.json" ]; then
+            cp "$GITHUB_WORKSPACE/.ua/config.json" packages/dashboard/public/config.json
+          fi
           pnpm --filter @understand-anything/dashboard exec tsc -b
           VITE_DEMO_MODE=true pnpm --filter @understand-anything/dashboard exec vite build --base="/${GITHUB_REPOSITORY#*/}/"
           rm -rf "$GITHUB_WORKSPACE/ua-dist"
