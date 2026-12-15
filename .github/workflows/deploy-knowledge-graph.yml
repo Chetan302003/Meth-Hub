@@ -51,7 +51,8 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/.ua/code-lessons.json" ]; then
             cp "$GITHUB_WORKSPACE/.ua/code-lessons.json" packages/dashboard/public/code-lessons.json
           fi
-          pnpm --filter @understand-anything/dashboard build
+          pnpm --filter @understand-anything/dashboard exec tsc -b
+          pnpm --filter @understand-anything/dashboard exec vite build --base="/${GITHUB_REPOSITORY#*/}/"
           rm -rf "$GITHUB_WORKSPACE/ua-dist"
           cp -r packages/dashboard/dist "$GITHUB_WORKSPACE/ua-dist"
 
