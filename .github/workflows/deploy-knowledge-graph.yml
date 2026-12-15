@@ -42,7 +42,7 @@ jobs:
         run: git clone --depth 1 https://github.com/Egonex-AI/Understand-Anything.git /tmp/ua
 
       - name: Install and build dashboard
-        working-directory: /tmp/ua
+        working-directory: /tmp/ua/understand-anything-plugin
         run: |
           pnpm install --frozen-lockfile || pnpm install
           pnpm --filter @understand-anything/core build
