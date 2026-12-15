@@ -3,6 +3,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useFleetStats, usePersonalStats, useWeeklyData } from '@/hooks/useFleetStats';
 import { useEventReminders } from '@/hooks/useEventReminders';
 import { useLocalDb } from '@/hooks/useLocalDb';
+import { useChartAnimations } from '@/hooks/useChartAnimations';
 import { GlassCard, StatCard, MiniStat } from '@/components/layout/GlassCard';
 import { FeaturedEventsCarousel } from '@/components/events/FeaturedEventsCarousel';
 import { MarkdownView } from '@/components/ui/MarkdownView';
@@ -67,6 +68,7 @@ const PIE_COLORS = [
 ];
 
 export default function Dashboard() {
+  const [chartAnimations] = useChartAnimations();
   const { user, profile, roles, isApproved, isStaff } = useAuth();
   const { stats, leaderboard, loading: fleetLoading } = useFleetStats();
   const { stats: personalStats, loading: personalLoading } = usePersonalStats(user?.id);
@@ -341,6 +343,7 @@ export default function Dashboard() {
                     stroke={CHART_COLORS.green}
                     strokeWidth={2.5}
                     fill="url(#distanceGradient)"
+                    isAnimationActive={chartAnimations}
                   />
                 </AreaChart>
               </ResponsiveContainer>
@@ -381,6 +384,7 @@ export default function Dashboard() {
                     name="income"
                     fill="url(#incomeGradient)"
                     radius={[6, 6, 0, 0]}
+                    isAnimationActive={chartAnimations}
                   />
                 </BarChart>
               </ResponsiveContainer>

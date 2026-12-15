@@ -5,27 +5,26 @@ import { Titlebar } from './components/Titlebar';
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HashRouter, Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
 import { AppLayout } from '@/components/layout/AppLayout';
-import { useEffect } from "react";
+import { useEffect, lazy, Suspense } from "react";
 import { trackEvent } from "@/lib/aptabase";
 import { getVersion } from "@tauri-apps/api/app";
-// Pages
-import Index from "./pages/Index";
+// Pages (keep Auth & OverlayWindow eager for instant startup/overlay)
 import Auth from "./pages/Auth";
 import Dashboard from "./pages/Dashboard";
-import FleetOverview from "./pages/FleetOverview";
-import MyStats from "./pages/MyStats";
-import LogJob from "./pages/LogJob";
-import Settings from "./pages/Settings";
 import NotFound from "./pages/NotFound";
-import UserManagement from "./pages/UserManagement";
-import SystemLogs from "./pages/SystemLogs";
-import DeveloperPanel from "./pages/DeveloperPanel";
-import Announcements from "./pages/Announcements";
-import Events from "./pages/Events";
-import CalendarPage from "./pages/Calendar";
-import Telemetry from "./pages/Telemetry";
-import { Overlay } from "./pages/Overlay";
 import { OverlayWindow } from "./pages/OverlayWindow";
+
+const FleetOverview = lazy(() => import("./pages/FleetOverview"));
+const MyStats = lazy(() => import("./pages/MyStats"));
+const Settings = lazy(() => import("./pages/Settings"));
+const UserManagement = lazy(() => import("./pages/UserManagement"));
+const SystemLogs = lazy(() => import("./pages/SystemLogs"));
+const DeveloperPanel = lazy(() => import("./pages/DeveloperPanel"));
+const Announcements = lazy(() => import("./pages/Announcements"));
+const Events = lazy(() => import("./pages/Events"));
+const CalendarPage = lazy(() => import("./pages/Calendar"));
+const Telemetry = lazy(() => import("./pages/Telemetry"));
+const Overlay = lazy(() => import("./pages/Overlay").then(m => ({ default: m.Overlay })));
 
 import { AuthProvider, useAuth } from "@/hooks/useAuth";
 import { TelemetryProvider } from "@/contexts/TelemetryContext";
@@ -154,7 +153,14 @@ function AppTelemetryTracker() {
 
 function AppRoutes() {
   return (
-    <Routes>
+    <Suspense
+      fallback={
+        <div className="min-h-[60vh] flex items-center justify-center">
+          <div className="w-7 h-7 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+        </div>
+      }
+    >
+      <Routes>
       {/* Auth */}
       <Route path="/auth" element={<AuthRoute><Auth /></AuthRoute>} />
       
@@ -164,7 +170,6 @@ function AppRoutes() {
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/fleet" element={<FleetOverview />} />
         <Route path="/my-stats" element={<MyStats />} />
-        <Route path="/log-job" element={<LogJob />} />
         <Route path="/users" element={<UserManagement />} />
         <Route path="/logs" element={<SystemLogs />} />
         <Route path="/announcements" element={<Announcements />} />
@@ -182,6 +187,7 @@ function AppRoutes() {
       {/* 404 */}
       <Route path="*" element={<NotFound />} />
     </Routes>
+    </Suspense>
   );
 }
 

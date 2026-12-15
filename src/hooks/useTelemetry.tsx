@@ -383,12 +383,12 @@ export function useTelemetry() {
   return {
     data,
     connected,
-    isJobActive: !!data.job?.active,
+    isJobActive: !!(data.job?.active || data.busJob?.active),
     raw: raw // Explicitly return the full raw buffer for the SDK viewer
   };
 }
 
-export function useAutoJobLogger() {
+export function useAutoJobLogger(enabled = true) {
   const { user } = useAuth();
   const { data, connected, isJobActive } = useTelemetry();
   const [pendingJob, setPendingJob] = useState<TelemetryData['job'] | null>(null);
@@ -432,6 +432,7 @@ export function useAutoJobLogger() {
 
   // Track start/end of jobs
   useEffect(() => {
+    if (!enabled) return;
     // Track disconnection/reconnection during active job
     if (pendingJob) {
       if (prevConnectedRef.current && !connected) {
@@ -734,7 +735,7 @@ export function useAutoJobLogger() {
         }, 5000);
       }
     }
-  }, [user, connected, stickyPlannedDistance, jobStartedAt, finalStatusOverride, isJobActive, data.truck.dash.odometer, data.truck.navigation.distance, data.job, pendingJob, data.job?.cargoId, data.truck.brand, data.truck.name, startOdometer, jobId, data.truck.dash.fuel, data.events, startExpenses, startEvents, isLogging]);
+  }, [enabled, user, connected, stickyPlannedDistance, jobStartedAt, finalStatusOverride, isJobActive, data.truck.dash.odometer, data.truck.navigation.distance, data.job, pendingJob, data.job?.cargoId, data.truck.brand, data.truck.name, startOdometer, jobId, data.truck.dash.fuel, data.events, startExpenses, startEvents, isLogging]);
 
   const prepareJobData = useCallback(() => {
     // Priority: Live Data -> Final Cached Snapshot -> Original Padding Snapshot
@@ -781,8 +782,8 @@ export function useAutoJobLogger() {
     const trainDelta = Math.max(0, (data.events.trainAmount || 0) - (startExpenses?.train || 0));
     const totalExpenses = finesDelta + tollsDelta + repairsDelta + ferryDelta + trainDelta;
 
-    // Fallback chain for planned distance: SCS config > sticky value > live GPS
-    let plannedKm = job.plannedDistance > 0 ? job.plannedDistance : stickyPlannedDistance;
+    // Fallback chain for planned distance: sticky value (captured at job start) > SCS config > live GPS
+    let plannedKm = stickyPlannedDistance > 0 ? stickyPlannedDistance : (job.plannedDistance || 0);
     if (plannedKm === 0 && data.truck.navigation.distance > 0) {
       plannedKm = data.truck.navigation.distance / 1000;
     }
@@ -791,7 +792,7 @@ export function useAutoJobLogger() {
       plannedKm = pendingJob.plannedDistance;
     }
 
-    const isPassengerJob = job.cargo === 'Passengers' || (data.busJob && data.busJob.active);
+    const isPassengerJob = Boolean(data.busJob?.active) || (job.cargoId === 'passengers' && (!data.trailer || data.trailer.length === 0));
     let damagePercent = data.job?.cargoDamageLive || data.job?.cargoDamage || (data.trailer[0]?.damage || 0);
     if (isPassengerJob) {
       const sat = data.busJob?.passengerSatisfaction ?? (data.job as any)?.passengerSatisfaction;

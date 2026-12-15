@@ -246,7 +246,6 @@ export default function Telemetry() {
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <Button onClick={() => navigate('/log-job', { state: { telemetryData: prepareJobData() } })} variant="outline" className="w-full rounded-full gap-2 border-primary/30"><Truck size={16} /> Fill Form</Button>
                     <Button onClick={handleAutoLogJob} disabled={saving || !isApproved || isLogging} className="w-full rounded-full neon-glow gap-2">
                       {saving ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <CheckCircle size={16} />}
                       Log to VTC

@@ -192,6 +192,10 @@ export function useLocalDb() {
       const now = new Date();
       setLastSyncedAt(now);
       try { localStorage.setItem('titan_last_synced_at', now.toISOString()); } catch {}
+      // Prune synced queue entries older than 7 days to keep local SQLite lean
+      await db.execute(
+        `DELETE FROM job_logs_queue WHERE synced = 1 AND completed_at < datetime('now', '-7 days')`
+      );
       await checkPendingCount();
     } catch (e) {
       console.error('Titan Omega: Batch sync failed:', e);

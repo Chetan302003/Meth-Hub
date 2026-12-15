@@ -1,0 +1,2839 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-12T19:01:35.792Z",
+  "files": {
+    "README.md": {
+      "overview": "README.md introduces METH VTC Hub (formerly Aura Hub), a Tauri v2 and React desktop companion for Euro Truck Simulator 2 and American Truck Simulator drivers. It outlines the product's core features, Windows installation and telemetry DLL setup, page-by-page capabilities, technology stack, Supabase RBAC model, and local developer setup.",
+      "sections": [
+        {
+          "title": "Project Branding, Intro, and Key Capabilities",
+          "lineRange": [
+            1,
+            32
+          ],
+          "explanation": "Presents the project header, rename note from Aura Hub to METH VTC Hub, and the six headline features: 10 Hz local memory telemetry reading 180+ truck vectors, automatic job logging, Discord Rich Presence, automated Discord webhooks, TruckersMP fleet tracking, and native OTA updates.",
+          "tourOrder": 1
+        },
+        {
+          "title": "Desktop Installation and Telemetry DLL Setup",
+          "lineRange": [
+            35,
+            54
+          ],
+          "explanation": "Walks end users through downloading the Windows NSIS installer, bypassing SmartScreen, and installing `myhub_telemetry.dll` into the simulator's `/plugins/` directory from Settings before verifying the SDK prompt in-game."
+        },
+        {
+          "title": "Page-by-Page Product Walkthrough",
+          "lineRange": [
+            57,
+            116
+          ],
+          "explanation": "Documents every major application route—Dashboard, Fleet Overview, My Stats, Manual Job Logging, Events Calendar, Telemetry Diagnostics, User Management/HR Logs, and Profile Settings—along with the Supabase tables, TruckersMP APIs, and C++/Rust telemetry streams backing each view."
+        },
+        {
+          "title": "Technology Stack and Supabase RBAC Model",
+          "lineRange": [
+            119,
+            146
+          ],
+          "explanation": "Summarizes the React 18 + Tailwind/shadcn + Tauri v2 + C++/Rust FFI + Supabase stack and details how Row Level Security enforces four primary role tiers (CEO/Admin, Management Team, HR Team, and Driver)."
+        },
+        {
+          "title": "Developer Setup, Roadmap, and Support",
+          "lineRange": [
+            149,
+            198
+          ],
+          "explanation": "Provides repository cloning instructions, required `.env` keys (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_DISCORD_WEBHOOK_URL`), `npm run tauri dev` startup, future roadmap items, and contact details."
+        }
+      ]
+    },
+    "system-docs/ARCHITECTURE.md": {
+      "overview": "system-docs/ARCHITECTURE.md is the architectural blueprint for MY HUB v1.2.0 across its native C++ simulator plugin, Rust Tauri v2 backend, dual WebView2 windows, local SQLite/AppLocalData storage, and Supabase cloud services. It pairs a high-level Mermaid topology diagram with concrete module responsibilities and end-to-end data-flow sequences.",
+      "sections": [
+        {
+          "title": "System Runtime Overview and Topology Diagram",
+          "lineRange": [
+            1,
+            54
+          ],
+          "explanation": "Defines the runtime stack and renders a Mermaid flowchart showing how `myhub_telemetry.dll` writes to `Local\\AuraHubTelemetry`, how Rust (`lib.rs`, `telemetry.rs`, `overlay.rs`, `rpc.rs`) serves both the Main and Overlay WebView2 windows, and how the frontend talks to SQLite, AppLocalData, Supabase, TruckersMP/TrucklineMP, Discord, and telemetry services.",
+          "tourOrder": 1
+        },
+        {
+          "title": "Simulator DLL and Rust Backend Responsibilities",
+          "lineRange": [
+            58,
+            71
+          ],
+          "explanation": "Specifies the 4,856-byte `AuraTelemetryRaw` v7 shared-memory layout (186 SCS SDK channels plus `BusTelemetryDataRaw` for Coaches DLC) and breaks down each Rust module (`main.rs`, `lib.rs`, `telemetry.rs`, `overlay.rs`, `rpc.rs`, and `bin/probe.rs`) including unit conversions and `200ms` overlay alignment."
+        },
+        {
+          "title": "Frontend Routing, State Partitioning, and Cloud Layer",
+          "lineRange": [
+            73,
+            88
+          ],
+          "explanation": "Explains how `src/App.tsx` splits `#/overlay-window` from `MainShell` under `HashRouter`, partitions state across TanStack Query, Zustand stores, and `sqlite:meth_logs.db` (`job_logs_queue`), and integrates Supabase Postgres/RLS, Realtime channels (`global-presence`, `aura-broadcasts`), and Deno Edge Functions."
+        },
+        {
+          "title": "Automated Job Sync and Dual-Window Overlay Flows",
+          "lineRange": [
+            92,
+            103
+          ],
+          "explanation": "Traces the two critical runtime loops: offline-first job capture from `100ms` telemetry polling through teleport filtering, SQLite queuing, Discord/Aptabase dispatch, and Supabase upsert; and cross-window overlay layout sync via `localStorage`, DOM events, Tauri events, and Rust cursor/bounds control."
+        }
+      ]
+    },
+    "index.html": {
+      "overview": "index.html is the single HTML entry shell for both web previews and the packaged Tauri WebView2 desktop windows. It locks down allowed origins via a strict Content-Security-Policy meta tag, declares PWA/OpenGraph/theme metadata, and mounts the React bundle into `#root`.",
+      "sections": [
+        {
+          "title": "Document Viewport and Content Security Policy",
+          "lineRange": [
+            1,
+            9
+          ],
+          "explanation": "Configures responsive viewport-fit settings and a `Content-Security-Policy` allowing Tauri internal protocols (`ipc:`, `http://ipc.localhost`, `tauri.localhost`, `asset.localhost`), Google Fonts, Supabase HTTPS/WSS endpoints, TruckersMP, Discord, Aptabase, and Sentry ingestion domains.",
+          "tourOrder": 2
+        },
+        {
+          "title": "App Metadata, Theme Colors, PWA, and Social Tags",
+          "lineRange": [
+            10,
+            46
+          ],
+          "explanation": "Sets the `MY HUB` title, `#00ff88` neon-green theme color, PWA capability tags, manifest/icon links, and OpenGraph/Twitter social card tags."
+        },
+        {
+          "title": "Root Mount Point and Vite Module Entrypoint",
+          "lineRange": [
+            48,
+            53
+          ],
+          "explanation": "Provides the empty `<div id=\"root\"></div>` mount target and loads `/src/main.tsx` as an ES module."
+        }
+      ]
+    },
+    "src/main.tsx": {
+      "overview": "src/main.tsx bootstraps the React frontend, optionally initializing Sentry browser tracing and session replay when `VITE_SENTRY_DSN` is configured. It fires the initial `app_launched` Aptabase analytics event and wraps the root `<App />` component inside a Sentry `ErrorBoundary` with a reloadable fallback screen.",
+      "sections": [
+        {
+          "title": "Sentry Tracing/Replay Setup and Launch Event",
+          "lineRange": [
+            1,
+            36
+          ],
+          "explanation": "Conditionally initializes `Sentry.init` with `browserTracingIntegration` and `replayIntegration` (masking all text and blocking media), filters out noisy `ipc.localhost` Tauri IPC spans and fetch breadcrumbs, and records the `app_launched` event via `trackEvent`.",
+          "tourOrder": 2
+        },
+        {
+          "title": "ErrorBoundary Fallback Interface",
+          "lineRange": [
+            38,
+            53
+          ],
+          "explanation": "Defines `FallbackUI`, a dark glassmorphic recovery card shown when an uncaught React render error occurs, offering a one-click `window.location.reload()` button."
+        },
+        {
+          "title": "React Root Mount with Sentry ErrorBoundary",
+          "lineRange": [
+            55,
+            59
+          ],
+          "explanation": "Calls `createRoot` on `#root` and renders `<App />` wrapped in `<Sentry.ErrorBoundary fallback={<FallbackUI />}>`."
+        }
+      ]
+    },
+    "src/App.tsx": {
+      "overview": "src/App.tsx orchestrates the frontend provider hierarchy, lazy-loaded routing, authentication guards, and global desktop side effects. Using `HashRouter` for packaged Tauri compatibility, it branches between the transparent `/overlay-window` HUD shell and the framed `MainShell` containing `<Titlebar />` and `<AppLayout />`.",
+      "sections": [
+        {
+          "title": "Imports, Lazy Page Code-Splitting, and QueryClient",
+          "lineRange": [
+            1,
+            33
+          ],
+          "explanation": "Keeps `Auth`, `Dashboard`, `NotFound`, and `OverlayWindow` eagerly bundled for fast startup and overlay rendering, while lazily importing secondary pages (`FleetOverview`, `MyStats`, `Settings`, `UserManagement`, `SystemLogs`, `DeveloperPanel`, `Announcements`, `Events`, `Calendar`, `Telemetry`, `Overlay`) and creating the `QueryClient`.",
+          "tourOrder": 2
+        },
+        {
+          "title": "Authentication and Public Route Guards",
+          "lineRange": [
+            35,
+            81
+          ],
+          "explanation": "Implements `ProtectedRoute`, `ProtectedLayout` (wrapping `<Outlet />` inside `<AppLayout />`), and `AuthRoute`, showing a centered spinner while `useAuth().loading` resolves and redirecting unauthenticated or already-authenticated users to `/auth` or `/dashboard`."
+        },
+        {
+          "title": "GlobalHooks: RPC, Presence, Overlay, and Close Sync",
+          "lineRange": [
+            89,
+            126
+          ],
+          "explanation": "Runs `useDiscordRpc`, `useBrightness`, and `usePresence` at the app root, syncs the global overlay toggle hotkey and initial active state on mount, and attaches a Tauri `onCloseRequested` listener to mark the driver offline (`is_online: false`, `last_seen`) in Supabase `profiles`."
+        },
+        {
+          "title": "AppTelemetryTracker: Page Views and Version Updates",
+          "lineRange": [
+            128,
+            152
+          ],
+          "explanation": "Tracks route transitions with Aptabase `page_viewed` events and compares `getVersion()` against `localStorage.getItem('app_version')` to emit an `app_updated` event after OTA upgrades."
+        },
+        {
+          "title": "AppRoutes: Hash Routes and Overlay Window Endpoint",
+          "lineRange": [
+            154,
+            192
+          ],
+          "explanation": "Wraps `<Routes>` in a `<Suspense>` spinner fallback, mapping `/auth`, all protected pages under `ProtectedLayout`, the standalone `/overlay-window` route, and a catch-all `<NotFound />`."
+        },
+        {
+          "title": "MainShell Layout Split and Root Provider Stack",
+          "lineRange": [
+            194,
+            234
+          ],
+          "explanation": "`MainShell` renders a transparent full-viewport wrapper for `/overlay-window` or the standard `Titlebar` + padded `<main>` shell for all other routes, nested inside `QueryClientProvider`, `TooltipProvider`, toasters, `HashRouter`, `AuthProvider`, and `TelemetryProvider`."
+        }
+      ]
+    },
+    "src/components/Titlebar.tsx": {
+      "overview": "src/components/Titlebar.tsx implements the custom frameless window header used across all non-overlay routes in MY HUB. It binds Tauri's drag region and window controls while listening for resize events to apply a Windows body-padding workaround when maximized.",
+      "sections": [
+        {
+          "title": "Window State Tracking and Windows Taskbar Padding Fix",
+          "lineRange": [
+            1,
+            36
+          ],
+          "explanation": "Obtains `getCurrentWebviewWindow()` when running inside Tauri, syncs `isMaximized` on mount and on `onResized`, toggles `document.body.style.padding` between `6px` and `0px` so maximized content does not slip behind the Windows taskbar, and exposes `handleDoubleClick` to toggle maximize.",
+          "tourOrder": 3
+        },
+        {
+          "title": "Draggable Titlebar Header and Status Indicator",
+          "lineRange": [
+            38,
+            56
+          ],
+          "explanation": "Renders the fixed `h-10` top bar with `data-tauri-drag-region`, a neon-green indicator dot that glows when maximized, and the `MY HUB Terminal Active` label."
+        },
+        {
+          "title": "Custom Minimize, Maximize/Restore, and Close Controls",
+          "lineRange": [
+            58,
+            83
+          ],
+          "explanation": "Provides dedicated minimize, maximize/restore, and close buttons wired directly to `appWindow?.minimize()`, `toggleMaximize()`, and `close()` above the drag region (`z-[1001]`)."
+        }
+      ]
+    },
+    "src/components/layout/AppLayout.tsx": {
+      "overview": "src/components/layout/AppLayout.tsx provides the persistent application chrome for authenticated routes: a responsive role-filtered sidebar, user profile/avatar card, realtime presence tracking, OTA update notification banner, and external-link footer. It also mounts global side-effect hooks for event reminders, staff broadcasts, and release announcement modals.",
+      "sections": [
+        {
+          "title": "Navigation Item Registry and Role Whitelists",
+          "lineRange": [
+            40,
+            57
+          ],
+          "explanation": "Declares `navItems`, mapping each route icon, label, and path to allowed role arrays (`['all']` for driver views vs. restricted arrays for `Announcements`, `User Management`, `System Logs`, and `Developer`).",
+          "tourOrder": 3
+        },
+        {
+          "title": "Layout Hooks, Push Alerts, and HUD State Listeners",
+          "lineRange": [
+            59,
+            91
+          ],
+          "explanation": "Connects `useAuth`, `useTruckersMP`, `useTrucklineMP`, `useAutoUpdater`, `useEffectiveAvatar`, `usePushNotifications`, and `useBroadcastListener`, and subscribes to `overlay-active-change` and `storage` events to track `hudActive`."
+        },
+        {
+          "title": "Version Check and TruckersMP/TrucklineMP Avatar Resolution",
+          "lineRange": [
+            93,
+            144
+          ],
+          "explanation": "Compares Tauri's `getVersion()` against `app_settings.version.latest` in Supabase to detect available updates, and resolves the driver's avatar from `profile.avatar_url`, `tlmp_id` (TrucklineMP), or `tmp_id` (TruckersMP fallback)."
+        },
+        {
+          "title": "Supabase Realtime Presence and Role-Filtered Nav",
+          "lineRange": [
+            146,
+            190
+          ],
+          "explanation": "Joins the `global-presence` Supabase Realtime channel, tracks `{ user_id, online_at }`, updates Zustand's `usePresenceStore` on `sync`, and filters `navItems` against the current user's `roles`."
+        },
+        {
+          "title": "Collapsible Sidebar, Profile Card, and Nav Links",
+          "lineRange": [
+            192,
+            289
+          ],
+          "explanation": "Renders the mobile menu toggle, slide-over backdrop, fixed sidebar with the user's avatar, primary role, and `Pending Approval` badge, active-highlighted `<Link>` items, and the Sign Out action."
+        },
+        {
+          "title": "OTA Update Banner, Scrollable Viewport, and Footer",
+          "lineRange": [
+            291,
+            338
+          ],
+          "explanation": "Displays a sticky `MY HUB v{dbVersion} is available!` banner with `checkForUpdates(true)` when `appVersion !== dbVersion`, wraps `{children}` in a scrollable viewport, pins the footer with Tauri `open()` external links, and renders `<UpdateAnnouncementModal />`."
+        }
+      ]
+    },
+    "src/components/layout/GlassCard.tsx": {
+      "overview": "src/components/layout/GlassCard.tsx exports three reusable glassmorphic layout primitives—`GlassCard`, `StatCard`, and `MiniStat`—that standardize surface blur, neon borders, and accent color palettes across dashboards and analytics pages.",
+      "sections": [
+        {
+          "title": "GlassCard Container and Variant Styling",
+          "lineRange": [
+            4,
+            33
+          ],
+          "explanation": "Implements `GlassCard` with `default`, `neon`, and `subtle` variants, optional `noPadding` control, and `hoverable` elevation via `.glass-card`, `.glass-card-neon`, and `.glass-card-hover` classes.",
+          "tourOrder": 3
+        },
+        {
+          "title": "StatCard Interface and Color Theme Map",
+          "lineRange": [
+            35,
+            79
+          ],
+          "explanation": "Defines `StatCardProps` (supporting `subtitle`, `trend`, and `icon`) and the `colorClasses` lookup mapping six color keys (`green`, `cyan`, `purple`, `amber`, `rose`, `blue`) to card border, icon background, and text classes."
+        },
+        {
+          "title": "StatCard Component with Trend and Icon Layout",
+          "lineRange": [
+            81,
+            125
+          ],
+          "explanation": "Renders a KPI tile with gradient or accent-colored metric text, optional subtitle, directional weekly trend indicator (`↑`/`↓`), and a styled icon badge."
+        },
+        {
+          "title": "MiniStat Compact Grid Metric Component",
+          "lineRange": [
+            127,
+            149
+          ],
+          "explanation": "Provides `MiniStat` for dense metric grids with a centered icon pill, bold value, and truncated label."
+        }
+      ]
+    },
+    "src/index.css": {
+      "overview": "src/index.css defines MY HUB's Tailwind layers, HSL design tokens, dark glassmorphism primitives, neon glow utilities, and desktop/mobile viewport rules. It establishes the signature deep-black (`220 20% 4%`) canvas paired with neon-green (`145 90% 45%`) and multi-hue chart/status accents.",
+      "sections": [
+        {
+          "title": "Tailwind Directives and HSL Theme Design Tokens",
+          "lineRange": [
+            1,
+            121
+          ],
+          "explanation": "Imports Tailwind's base/components/utilities layers and declares CSS custom properties under `:root` and `.dark` for surface colors, neon-green primary tokens, glass blur/glow tokens, sidebar palette, six chart colors, accent hues, and `--brightness`.",
+          "tourOrder": 3
+        },
+        {
+          "title": "Base Viewport Lock, Brightness Filter, and Touch Rules",
+          "lineRange": [
+            123,
+            167
+          ],
+          "explanation": "Applies global border colors, smooth scrolling, full-viewport `overflow: hidden` body locking with `overscroll-behavior: none`, dynamic `filter: brightness(var(--brightness, 1))`, safe-area padding, and minimum 44px mobile touch targets."
+        },
+        {
+          "title": "Glassmorphism Cards and Neon Glow/Pulse Effects",
+          "lineRange": [
+            169,
+            258
+          ],
+          "explanation": "Defines `.glass-card`, `.glass-card-hover`, `.glass-card-neon`, `.neon-glow`, `.neon-text`, and the `@keyframes neon-pulse` animation using `backdrop-filter: blur(24px) saturate(180%)` and layered translucent box-shadows."
+        },
+        {
+          "title": "Glass Inputs, Colored Stat Cards, and Scrollbar Styling",
+          "lineRange": [
+            260,
+            338
+          ],
+          "explanation": "Styles `.glass-input` focus rings, colored `.stat-card-*` border variants (`cyan`, `purple`, `amber`, `rose`), custom 6px desktop scrollbars, and mobile scrollbar hiding."
+        },
+        {
+          "title": "Gradient Text, Icon Backgrounds, Animations, and Safe Areas",
+          "lineRange": [
+            340,
+            447
+          ],
+          "explanation": "Adds `.gradient-text*` utilities, `.icon-bg-*` color pills, `.fade-in-up` staggered entrance classes, safe-area inset helpers, and `body.maximized` Windows padding."
+        }
+      ]
+    },
+    "src/pages/Auth.tsx": {
+      "overview": "src/pages/Auth.tsx implements MY HUB's complete authentication screen, covering driver sign-in, HR-approved sign-up, two-step email OTP password recovery, and Supabase `PASSWORD_RECOVERY` link handling. Form inputs are validated with Zod schemas via `react-hook-form` and presented inside a centered glassmorphic card.",
+      "sections": [
+        {
+          "title": "Zod Validation Schemas and Auth View State Types",
+          "lineRange": [
+            15,
+            58
+          ],
+          "explanation": "Defines five Zod schemas (`loginSchema`, `signupSchema`, `sendOtpSchema`, `resetPasswordSchema`, `newPasswordSchema`) enforcing email format, minimum password lengths, password confirmation matching, and 6–8 character OTP codes alongside the `AuthView` union.",
+          "tourOrder": 4
+        },
+        {
+          "title": "Form Hooks, Redirect Guard, and Recovery Event Listener",
+          "lineRange": [
+            59,
+            109
+          ],
+          "explanation": "Initializes five `useForm` instances with `zodResolver`, redirects already-signed-in users to `/dashboard`, and subscribes to `supabase.auth.onAuthStateChange` to switch to `reset-password` upon `PASSWORD_RECOVERY`."
+        },
+        {
+          "title": "Sign-In and HR-Gated Registration Handlers",
+          "lineRange": [
+            111,
+            155
+          ],
+          "explanation": "`handleLogin` authenticates via `useAuth().signIn` and navigates to `/dashboard`, while `handleSignup` registers the driver with `signUp`, maps duplicate-email errors to friendly messages, and informs new applicants that HR approval is required."
+        },
+        {
+          "title": "Email OTP Recovery and Password Update Workflows",
+          "lineRange": [
+            157,
+            253
+          ],
+          "explanation": "Implements `handleSendResetOtp` (`resetPasswordForEmail`), `handleForgotPassword` (`verifyOtp` with `type: 'recovery'` followed by `updateUser`), and `handleNewPassword` for recovery-session password changes."
+        },
+        {
+          "title": "Auth Shell, Brand Header, and Mode Switcher",
+          "lineRange": [
+            255,
+            320
+          ],
+          "explanation": "Shows a full-screen spinner while `authLoading` is true, renders ambient blur glows and the `My HUB` header, and toggles between Sign In/Sign Up pills or a `Back to Sign In` button for recovery views."
+        },
+        {
+          "title": "Login and Signup Forms with Password Visibility Toggle",
+          "lineRange": [
+            321,
+            459
+          ],
+          "explanation": "Renders the `login` and `signup` forms inside `<GlassCard>`, wiring `register(...)` inputs, inline Zod field error messages, password show/hide buttons, and disabled loading submit states."
+        },
+        {
+          "title": "Two-Step OTP Recovery and New Password Forms",
+          "lineRange": [
+            461,
+            649
+          ],
+          "explanation": "Handles the email request step (`!otpSent`), the OTP verification + new password form (`otpSent`) with `Change email` and `Resend code` actions, and the direct `reset-password` form."
+        }
+      ]
+    },
+    "src/hooks/useAuth.tsx": {
+      "overview": "Provides application-wide Supabase authentication state, offline-tolerant session validation, and 8-tier role-based access control (RBAC) via React Context. On startup, AuthProvider subscribes to auth state changes, fetches matching records from the profiles and user_roles tables, and binds user identity to Sentry for error diagnostics. It also exposes signUp, signIn, signOut, hasRole, isStaff, and isApproved helpers consumed through the useAuth hook.",
+      "sections": [
+        {
+          "title": "Auth Types and Context Contract",
+          "lineRange": [
+            1,
+            36
+          ],
+          "explanation": "Defines the 8-tier AppRole union (developer through driver), ApprovalStatus enum, Profile row shape, and AuthContextType interface exposed across the application.",
+          "tourOrder": 4
+        },
+        {
+          "title": "Provider State and Profile/Role Loaders",
+          "lineRange": [
+            38,
+            71
+          ],
+          "explanation": "Initializes React state for user, session, profile, roles, and loading, and defines fetchProfile and fetchRoles queries against Supabase's profiles and user_roles tables.",
+          "tourOrder": 4
+        },
+        {
+          "title": "Realtime Auth State Listener",
+          "lineRange": [
+            73,
+            101
+          ],
+          "explanation": "Registers supabase.auth.onAuthStateChange first and defers follow-up profile/role queries via setTimeout(..., 0) to prevent Supabase client deadlocks, updating Sentry.setUser whenever the session changes.",
+          "tourOrder": 4
+        },
+        {
+          "title": "Offline-Aware Session Initialization",
+          "lineRange": [
+            103,
+            166
+          ],
+          "explanation": "Loads any cached local session with getSession(); if offline it trusts the local session to avoid false logouts, whereas online it strictly verifies the token via getUser() and signs out revoked sessions unless a 'failed to fetch' network error occurs.",
+          "tourOrder": 4
+        },
+        {
+          "title": "Sign-Up, Sign-In, and Sign-Out Actions",
+          "lineRange": [
+            168,
+            205
+          ],
+          "explanation": "Wraps Supabase email/password registration (passing username in user metadata), sign-in, and sign-out while clearing local profile, role, and Sentry context state.",
+          "tourOrder": 4
+        },
+        {
+          "title": "RBAC Helpers and useAuth Hook",
+          "lineRange": [
+            207,
+            240
+          ],
+          "explanation": "Computes hasRole, isStaff (any non-driver role), and isApproved (approved profile status or staff override), renders AuthContext.Provider, and guards consumer access via useAuth().",
+          "tourOrder": 4
+        }
+      ]
+    },
+    "src/integrations/supabase/client.ts": {
+      "overview": "Configures and exports the typed Supabase client singleton used across all frontend queries, mutations, and auth flows. It detects whether the app is running inside Tauri so sessions use the filesystem-backed tauriStorage adapter instead of WebView2 localStorage. All network requests are routed through @tauri-apps/plugin-http's fetch implementation with PKCE authentication enabled.",
+      "sections": [
+        {
+          "title": "Environment Config and Tauri Detection",
+          "lineRange": [
+            1,
+            12
+          ],
+          "explanation": "Imports createClient, tauriFetch, generated Database types, and tauriStorage, reads VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY, and checks window globals (__TAURI_INTERNALS__, __TAURI__, __TAURI_IPC__) to detect the desktop runtime.",
+          "tourOrder": 4
+        },
+        {
+          "title": "Supabase Client Initialization",
+          "lineRange": [
+            14,
+            25
+          ],
+          "explanation": "Instantiates the typed Supabase client with PKCE auth flow, autoRefreshToken, persistSession backed by tauriStorage in Tauri (or window.localStorage in web mode), and a global fetch override delegating to tauriFetch.",
+          "tourOrder": 4
+        }
+      ]
+    },
+    "src/integrations/supabase/storage.ts": {
+      "overview": "Implements a custom async storage adapter for Supabase Auth built on @tauri-apps/plugin-fs. By persisting auth keys as JSON files inside BaseDirectory.AppLocalData, it prevents unexpected logouts when Windows WebView2 clears localStorage. Every key is sanitized into a safe filename and gracefully handles missing files or I/O errors.",
+      "sections": [
+        {
+          "title": "AppLocalData Directory Guard",
+          "lineRange": [
+            1,
+            12
+          ],
+          "explanation": "Imports Tauri filesystem primitives and defines ensureDir() to verify or recursively create BaseDirectory.AppLocalData before reading or writing session files.",
+          "tourOrder": 4
+        },
+        {
+          "title": "Session Read Adapter (getItem)",
+          "lineRange": [
+            14,
+            28
+          ],
+          "explanation": "Sanitizes storage keys into <key>.json filenames inside AppLocalData, checks existence, and returns the stored JSON string or null on miss/error.",
+          "tourOrder": 4
+        },
+        {
+          "title": "Session Write and Removal (setItem, removeItem)",
+          "lineRange": [
+            29,
+            49
+          ],
+          "explanation": "Persists updated session payloads via writeTextFile and deletes obsolete session files via remove when signing out or clearing auth state.",
+          "tourOrder": 4
+        }
+      ]
+    },
+    "src/contexts/TelemetryContext.tsx": {
+      "overview": "Coordinates live telemetry polling and automated VTC job logging for all non-overlay windows through TelemetryProvider. When useAutoJobLogger signals a completed or cancelled job, it deduplicates entries, saves the record offline-first to SQLite, dispatches a Discord webhook, triggers Supabase cloud sync, and invalidates dashboard React Query caches. It also sends a Sentry diagnostic snapshot if a delivered job unexpectedly records zero distance.",
+      "sections": [
+        {
+          "title": "Provider Setup and Overlay Guard",
+          "lineRange": [
+            1,
+            30
+          ],
+          "explanation": "Detects '/overlay' routes so only the main window enables useAutoJobLogger, initializes useTelemetry and useLocalDb, and sets up refs for concurrency control (isSavingRef) and duplicate rejection.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Job Deduplication and Zero-Distance Diagnostics",
+          "lineRange": [
+            32,
+            88
+          ],
+          "explanation": "Guards autoSync against overlay execution, unapproved users, and duplicate job IDs or identical route/cargo/status signatures within 120 seconds, and captures a Sentry warning snapshot whenever a delivered job has distance_km === 0.",
+          "tourOrder": 5
+        },
+        {
+          "title": "SQLite Persistence and Analytics Tracking",
+          "lineRange": [
+            90,
+            142
+          ],
+          "explanation": "Maps prepared job fields into a payload, persists it offline via saveJobLocally, surfaces a toast notification, and emits an Aptabase job_completed or job_cancelled event.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Discord Webhook Notification",
+          "lineRange": [
+            144,
+            181
+          ],
+          "explanation": "Looks up the driver's avatar_url from Supabase profiles (falling back to user_metadata or default logo) and sends a 'job_completed' Discord embed once per job_id.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Cloud Sync and Query Cache Invalidation",
+          "lineRange": [
+            183,
+            209
+          ],
+          "explanation": "Flushes the SQLite queue via syncJobsToSupabase(), invalidates personalStats, fleetStats, weeklyData, and fleetLeaderboard queries, memoizes context state, and exports useGlobalTelemetry.",
+          "tourOrder": 5
+        }
+      ]
+    },
+    "src/hooks/useTelemetry.tsx": {
+      "overview": "Implements both raw telemetry polling (useTelemetry) and the stateful automatic job-tracking engine (useAutoJobLogger). useTelemetry invokes the Rust get_telemetry_data command every 100 ms when connected, normalizing truck, trailer, freight job, and coach busJob payloads across SDK versions. useAutoJobLogger tracks odometer deltas, fuel consumption, expenses, ferry crossings, teleports, and TruckersMP disconnect anomalies to emit clean job records.",
+      "sections": [
+        {
+          "title": "Telemetry Interfaces and Default State",
+          "lineRange": [
+            1,
+            166
+          ],
+          "explanation": "Defines AuraPlacement, TelemetryData (covering game, truck, trailer, job, events, and optional busJob channels), and the defaultTelemetry baseline.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Payload Normalization (parseTelemetryResponse)",
+          "lineRange": [
+            168,
+            322
+          ],
+          "explanation": "Normalizes heterogeneous Rust/SDK fields—converting m/s speed limits to km/h when needed, flattening single or array trailer shapes, and mapping job, coach, and financial event counters.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Adaptive Tauri Polling Loop",
+          "lineRange": [
+            324,
+            389
+          ],
+          "explanation": "Polls get_telemetry_data at 100 ms intervals while connected, zeros motion inputs and slows to 2000 ms when the simulator disconnects, and backs off to 5000 ms on IPC errors.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Auto Job Logger State and Accumulators",
+          "lineRange": [
+            391,
+            452
+          ],
+          "explanation": "Tracks active job snapshots, odometer and fuel accumulators, reconnect counters, ferry/train flags, and jobMissingSinceRef grace-period timestamps.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Job Start Detection and Live Tracking",
+          "lineRange": [
+            454,
+            624
+          ],
+          "explanation": "Detects new jobs via route/cargo changes (working around TruckersMP fluctuating cargoId) or truck/odometer jumps, sends the job_started webhook once planned GPS distance is ready, accumulates moving fuel usage, and integrates odometer deltas < 50 km while flagging teleports.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Completion, Cancellation, and TMP Drop Recovery",
+          "lineRange": [
+            626,
+            738
+          ],
+          "explanation": "Detects delivery signals (delivered counter or jobEvent === 1), explicit cancellations (jobEvent === 2), or 3-second job disappearances, rescuing TruckersMP dropped deliveries when ferry/teleport flags or >= 90% planned distance match, then resets state after 5000 ms.",
+          "tourOrder": 5
+        },
+        {
+          "title": "prepareJobData Distance, Damage, and Cancellation",
+          "lineRange": [
+            740,
+            855
+          ],
+          "explanation": "Selects the best surviving job snapshot, computes driven distance (subtracting estimated ferry gaps on fallback), derives inverse satisfaction damage for coach jobs, and zeroes financial/performance fields on cancelled jobs.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Delivered Metrics, Fallback XP, and Hook Return",
+          "lineRange": [
+            857,
+            929
+          ],
+          "explanation": "Computes fallback XP (distance + 20% special bonus + 45 manual parking bonus minus 5 XP per damage %, floored at 10) and L/100km fuel economy before returning telemetry and logger state.",
+          "tourOrder": 5
+        }
+      ]
+    },
+    "src/hooks/useLocalDb.tsx": {
+      "overview": "Provides offline-first local persistence for completed and cancelled jobs using Tauri's SQLite plugin (sqlite:meth_logs.db). Completed jobs are queued in job_logs_queue with synced = 0 so deliveries are never lost during network outages, then batch-upserted to Supabase's job_logs table. It also tracks pending counts, cleans up invalid legacy IDs, and prunes synced records older than seven days.",
+      "sections": [
+        {
+          "title": "Queue Schema Types and Hook State",
+          "lineRange": [
+            1,
+            27
+          ],
+          "explanation": "Defines the LocalJob row interface, module-level dbInstance singleton, and React state for isSyncing, pendingCount, and lastSyncedAt persisted in localStorage.",
+          "tourOrder": 5
+        },
+        {
+          "title": "SQLite Initialization and Pending Counter",
+          "lineRange": [
+            28,
+            67
+          ],
+          "explanation": "Opens sqlite:meth_logs.db via Database.load, ensures the job_logs_queue table exists, and polls unsynced row counts every 5000 ms.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Offline Enqueue (saveJobLocally)",
+          "lineRange": [
+            69,
+            91
+          ],
+          "explanation": "Serializes prepared job payloads to JSON and inserts or replaces them in job_logs_queue with synced = 0 before refreshing the pending badge count.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Batch Upsert to Supabase (syncJobsToSupabase)",
+          "lineRange": [
+            93,
+            190
+          ],
+          "explanation": "Uses isSyncingRef to prevent concurrent runs, deletes legacy non-UUID rows (id.length !== 36), upserts each queued job into Supabase job_logs on conflict 'id', marks succeeded rows synced = 1, and reports errors to Aptabase.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Queue Pruning and Hook API",
+          "lineRange": [
+            192,
+            216
+          ],
+          "explanation": "Records lastSyncedAt, purges synced queue rows older than 7 days to keep SQLite compact, refreshes pendingCount, and exports the database helpers.",
+          "tourOrder": 5
+        }
+      ]
+    },
+    "src/lib/discord.ts": {
+      "overview": "Formats and dispatches rich Discord embed notifications for finished VTC freight and passenger coach jobs. It builds tailored embed fields—showing cargo damage and mass for freight or stops and passenger satisfaction for coach routes—while enforcing compact duration formatting. Delivery uses a retry loop with HTTP 429 rate-limit handling and linear backoff.",
+      "sections": [
+        {
+          "title": "Webhook Payloads and Duration Formatting",
+          "lineRange": [
+            1,
+            35
+          ],
+          "explanation": "Defines JobStartedPayload and JobCompletedPayload TypeScript interfaces, reads VITE_DISCORD_WEBHOOK_URL, and formats seconds into compact hour/minute strings via formatDurationCompact.",
+          "tourOrder": 5
+        },
+        {
+          "title": "Freight and Coach Embed Builder",
+          "lineRange": [
+            37,
+            135
+          ],
+          "explanation": "Exits early for non-completed events or missing webhook configuration, selects green or red embed colors by status, and populates freight fields (cargo damage, vehicle, mass) or coach fields (stops, satisfaction, vehicle).",
+          "tourOrder": 5
+        },
+        {
+          "title": "Rate-Limited Retry Dispatch Loop",
+          "lineRange": [
+            137,
+            174
+          ],
+          "explanation": "POSTs the embed payload as 'METH Tracker' up to 3 times, honoring Discord's Retry-After header on HTTP 429 responses and backing off by attempt * 2000 ms on errors.",
+          "tourOrder": 5
+        }
+      ]
+    },
+    "src-tauri/src/main.rs": {
+      "overview": "Serves as the minimal Rust binary entrypoint for the MY HUB Tauri desktop executable. It suppresses the extra Windows console window in release builds and initializes the Tokio async runtime before delegating all plugin, window, and IPC setup to app_lib::run().",
+      "sections": [
+        {
+          "title": "Release Console Suppression",
+          "lineRange": [
+            1,
+            3
+          ],
+          "explanation": "Applies #![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")] so Windows release binaries launch cleanly without spawning a background terminal window.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Tokio Main Entrypoint",
+          "lineRange": [
+            4,
+            7
+          ],
+          "explanation": "Declares the async #[tokio::main] entrypoint and hands control to app_lib::run() defined in src-tauri/src/lib.rs.",
+          "tourOrder": 6
+        }
+      ]
+    },
+    "src-tauri/src/lib.rs": {
+      "overview": "Bootstraps the Tauri v2 native backend, connecting the Rust telemetry, Discord RPC, and overlay modules with the React frontend. It registers desktop plugins, exposes 14 Tauri IPC commands including the DLL plugin installer, launches the background overlay sync loop, and creates a persistent system tray icon. Window close requests hide the main window to the tray so background telemetry and RPC services keep running.",
+      "sections": [
+        {
+          "title": "Module Wiring and Utility IPC Commands",
+          "lineRange": [
+            1,
+            37
+          ],
+          "explanation": "Imports the rpc, telemetry, and overlay modules, defines the GAME_CLOSING atomic flag, and exposes reset_telemetry_lock, open_devtools, and show_desktop_notification commands.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Telemetry DLL Installer Command",
+          "lineRange": [
+            39,
+            90
+          ],
+          "explanation": "Implements install_telemetry_plugin to locate bundled myhub_telemetry.dll (and optional bus_offsets.ini) in Tauri resources, validate the ETS2 root path, create bin/win_x64/plugins, and copy the SDK files.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Tauri Builder, Plugins, and Command Handler",
+          "lineRange": [
+            92,
+            147
+          ],
+          "explanation": "Configures DiscordState, single-instance focus restoration, logging, SQLite, HTTP, FS, updater, and Aptabase plugins, and registers all 14 backend IPC commands in generate_handler!.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Startup Tasks and System Tray Menu",
+          "lineRange": [
+            148,
+            209
+          ],
+          "explanation": "Starts overlay::start_overlay_sync_task, logs rust_backend_started to Aptabase, and builds the meth-tray icon with Show/Quit menu actions and left-click restore.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Close-to-Tray Window Interception",
+          "lineRange": [
+            210,
+            219
+          ],
+          "explanation": "Intercepts WindowEvent::CloseRequested to call api.prevent_close() and hide the window instead of terminating background tasks, then runs the Tauri application.",
+          "tourOrder": 6
+        }
+      ]
+    },
+    "src-tauri/src/telemetry.rs": {
+      "overview": "Reads the 4,856-byte Local\\AuraHubTelemetry Windows shared-memory mapping written by myhub_telemetry.dll and serializes it into camelCase JSON for the frontend. It mirrors the exact C++ packed memory layout for version 6 and version 7 buffers, including truck physics, up to three trailers, freight jobs, financial events, and Coaches DLC bus routes. It also provides lightweight helpers to check game window focus and pause state without parsing the full buffer.",
+      "sections": [
+        {
+          "title": "Shared-Memory Constants and Vector Primitives",
+          "lineRange": [
+            1,
+            83
+          ],
+          "explanation": "Defines Local\\AuraHubTelemetry, version 7, array bounds (16 wheels, 3 trailers, 32 shifter slots), a compile-time 4856-byte size assertion, and packed placement/vector FFI structs with serde conversions.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Packed C++ Shared-Memory Layout (AuraTelemetryRaw)",
+          "lineRange": [
+            85,
+            387
+          ],
+          "explanation": "Declares the #[repr(C, packed)] AuraTelemetryRaw, BusStopInfoRaw, and BusTelemetryDataRaw structs matching the DLL's exact byte offsets across meta, physics, dashboard, wear, trailers, jobs, finances, and Coaches DLC blocks.",
+          "tourOrder": 6
+        },
+        {
+          "title": "CamelCase JSON Serialization Structs",
+          "lineRange": [
+            389,
+            615
+          ],
+          "explanation": "Defines the Serialize-derived TelemetryData tree (GameInfo, TruckInfo, DashStats, TrailerInfo, JobInfo, BusJobInfo, EventSummary) consumed over Tauri IPC.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Win32 Focus, Pause, and String Helpers",
+          "lineRange": [
+            617,
+            694
+          ],
+          "explanation": "Implements null-terminated byte decoding (read_cstr), UTF-16 conversion (wide), foreground window title matching for ETS2/ATS/MP launchers (is_game_window_focused), and header-only pause detection (is_game_paused).",
+          "tourOrder": 6
+        },
+        {
+          "title": "Safe Shared-Memory Mapping and Versioned Copy",
+          "lineRange": [
+            696,
+            754
+          ],
+          "explanation": "Opens Local\\AuraHubTelemetry with OpenFileMappingW and MapViewOfFile, validates shared-memory version 6 or 7, bounds-checks committed region size via VirtualQuery, and copies bytes safely into AuraTelemetryRaw.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Multi-Trailer Attachment Detection",
+          "lineRange": [
+            755,
+            807
+          ],
+          "explanation": "Skips trailer parsing during bus sessions and otherwise scans up to MAX_TRAILERS (3) slots using attached flags, wheel physics activity, or slot-0 job/wear heuristics.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Game and Truck Telemetry Assembly",
+          "lineRange": [
+            809,
+            922
+          ],
+          "explanation": "Populates GameInfo and TruckInfo—converting speeds from m/s to km/h (* 3.6) and wear/inputs to percentages (* 100.0) while mapping dashboard, lights, geometry, and navigation channels.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Unified Freight and Coach JobInfo Mapping",
+          "lineRange": [
+            923,
+            1037
+          ],
+          "explanation": "Consolidates active freight jobs and Coaches DLC sessions into JobInfo, estimating passenger cargo weight (pax * 75 kg), resolving GPS planned-distance fallbacks, and normalizing damage and event flags.",
+          "tourOrder": 6
+        },
+        {
+          "title": "BusJobInfo Fallback and EventSummary Output",
+          "lineRange": [
+            1038,
+            1108
+          ],
+          "explanation": "Builds BusJobInfo from the valid v7 bus block (falling back to legacy flat bus channels when valid == 0) and populates EventSummary with cumulative fines, tolls, fuel, repairs, ferries, and trains.",
+          "tourOrder": 6
+        }
+      ]
+    },
+    "src/lib/tauri.ts": {
+      "overview": "src/lib/tauri.ts is the frontend's safe abstraction layer over Tauri v2 desktop APIs, allowing React components and hooks to run in both the native WebView2 shell and a standard browser. Every native capability—window management, desktop notifications, external URL launching, and AppData file persistence—checks isTauri() and dynamically imports the corresponding Tauri v2 module only when inside the desktop runtime. When running in a browser or if a Tauri plugin is unavailable, functions either no-op cleanly or fall back to standard Web APIs such as window.open, Notification, and localStorage.",
+      "sections": [
+        {
+          "title": "Runtime Detection and Lazy Plugin Loaders",
+          "lineRange": [
+            10,
+            52
+          ],
+          "explanation": "isTauri() detects the desktop runtime by checking for __TAURI__ or __TAURI_INTERNALS__ on window. Below it, getTauriWindow(), getTauriNotification(), getTauriShell(), and getTauriFs() guard dynamic imports of @tauri-apps/api/webviewWindow and the Tauri v2 plugins behind isTauri() and try/catch blocks so browser builds never crash on missing native bindings."
+        },
+        {
+          "title": "Desktop Window Controls",
+          "lineRange": [
+            54,
+            99
+          ],
+          "explanation": "Exports async helpers for frameless window control: setAlwaysOnTop(), minimizeWindow(), maximizeWindow() (via toggleMaximize()), closeWindow(), setWindowSize(), setWindowPosition(), and startDragging(). Size and position helpers dynamically import LogicalSize and LogicalPosition from @tauri-apps/api/dpi so DPI scaling is handled consistently across monitors."
+        },
+        {
+          "title": "Native Notifications with Layered Fallbacks",
+          "lineRange": [
+            101,
+            139
+          ],
+          "explanation": "sendNativeNotification() uses a three-tier strategy for reliability in production builds. Inside Tauri, it first invokes the custom Rust command show_desktop_notification via @tauri-apps/api/core, then falls back to @tauri-apps/plugin-notification (requesting permission if needed), and finally falls back to the browser Notification API when Notification.permission is 'granted'.",
+          "tourOrder": 6
+        },
+        {
+          "title": "Safe External URL Launching",
+          "lineRange": [
+            141,
+            157
+          ],
+          "explanation": "openExternal() validates that the target URL begins with https:// or http:// before opening it, blocking unsafe schemes such as javascript: or file:. In Tauri it delegates to shellPlugin.open(url), and in browser environments it uses window.open(url, '_blank', 'noopener,noreferrer')."
+        },
+        {
+          "title": "AppData File Storage with localStorage Fallback",
+          "lineRange": [
+            159,
+            199
+          ],
+          "explanation": "saveToAppData() and loadFromAppData() provide lightweight persistent storage backed by @tauri-apps/plugin-fs under BaseDirectory.AppData, ensuring the root AppData directory exists with recursive mkdir() while ignoring already-exists errors. Outside Tauri, they transparently read and write aura-prefixed keys in localStorage."
+        },
+        {
+          "title": "Compact Overlay Mode Presets",
+          "lineRange": [
+            201,
+            218
+          ],
+          "explanation": "setOverlayMode() switches the current WebviewWindow between a compact gaming preset (always-on-top enabled, window decorations disabled, 400x300 logical size) and full-window mode (always-on-top disabled, decorations enabled, 1200x800 centered)."
+        }
+      ]
+    },
+    "src-tauri/src/overlay.rs": {
+      "overview": "src-tauri/src/overlay.rs orchestrates the lifecycle, Win32 window tracking, and global hotkey handling for MY HUB's separate transparent overlay WebView2 window. It locates the ETS2 or ATS Prism3D window, reads its client-area screen coordinates, detects active TruckersMP or TrucklineMP multiplayer launchers, and exposes Tauri commands for toggling overlay visibility, edit mode, and custom shortcuts. A background Tokio loop continuously polls global keyboard state and keeps the overlay window snapped to the game client rectangle with click-through enabled during live driving.",
+      "sections": [
+        {
+          "title": "Atomic State, Hotkey Defaults, and Win32 FFI Types",
+          "lineRange": [
+            9,
+            77
+          ],
+          "explanation": "Module-level atomics (OVERLAY_ACTIVE, OVERLAY_EDIT_MODE, HOTKEY_RECORDING) and a Mutex-protected TOGGLE_HOTKEY (defaulting to Ctrl+Shift+H, VK 0x48) coordinate state between Tauri IPC commands and the background Tokio loop. This block also declares raw Windows user32 FFI bindings (FindWindowW, GetForegroundWindow, GetClientRect, ClientToScreen, GetAsyncKeyState, GetWindowThreadProcessId) and serializes GameRect and OverlayState with camelCase keys for the frontend.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Multiplayer Launcher Detection",
+          "lineRange": [
+            79,
+            182
+          ],
+          "explanation": "detect_mp_launcher() and the get_mp_launcher command identify whether the player is running TrucklineMP or TruckersMP using a three-stage heuristic: first scanning loaded DLL modules in the game process via CreateToolhelp32Snapshot (looking for trucklinemp, truckersmp, core_ets2mp, or core_atsmp), then inspecting the game window title, and finally falling back to scanning running process names when only one launcher is present."
+        },
+        {
+          "title": "Game Window Discovery and Client Bounds",
+          "lineRange": [
+            188,
+            266
+          ],
+          "explanation": "find_game_window() first searches for the SCS engine's Prism3D window class via FindWindowW and falls back to checking if the foreground window title matches Euro Truck Simulator, American Truck Simulator, TruckersMP, or TrucklineMP. get_game_client_rect() returns None if the window is minimized (IsIconic != 0) or invalid; otherwise it converts GetClientRect coordinates to screen space via ClientToScreen so the overlay aligns strictly with the rendered game viewport.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Tauri IPC State Commands",
+          "lineRange": [
+            268,
+            292
+          ],
+          "explanation": "set_overlay_active_state() and set_overlay_edit_mode_state() update the Rust atomics and broadcast overlay-active-changed and overlay-edit-mode-changed events to all Tauri windows. Disabling the overlay automatically forces OVERLAY_EDIT_MODE to false, while enabling edit mode automatically activates the overlay; set_overlay_edit_mode_state accepts both edit_mode and camelCase editMode parameters."
+        },
+        {
+          "title": "Global Hotkey Parser and Recording Controls",
+          "lineRange": [
+            294,
+            418
+          ],
+          "explanation": "token_to_vk() and parse_hotkey() translate user strings like 'Ctrl+Shift+H' or 'F9' into Windows virtual-key codes and modifier flags while reserving Escape and Ctrl+Shift+O for exiting HUD Edit Mode and requiring modifiers for non-function/navigation keys. set_overlay_toggle_hotkey() stores the parsed shortcut, and set_overlay_hotkey_recording() suppresses global hotkey triggering while the user is recording a new shortcut in the UI."
+        },
+        {
+          "title": "Overlay System State Snapshot",
+          "lineRange": [
+            420,
+            438
+          ],
+          "explanation": "The get_overlay_system_state command assembles an OverlayState snapshot combining the current active/edit flags, whether the game window was found, foreground focus status, pause state from crate::telemetry::is_game_paused(), detected MP launcher, and client GameRect."
+        },
+        {
+          "title": "50ms Global Hotkey Polling Loop",
+          "lineRange": [
+            440,
+            505
+          ],
+          "explanation": "start_overlay_sync_task() spawns a Tokio loop waking every 50ms to poll GetAsyncKeyState so quick key taps are not missed. In edit mode, pressing Esc or Ctrl+Shift+O exits edit mode immediately; when not recording a new shortcut, an edge-triggered check on TOGGLE_HOTKEY flips OVERLAY_ACTIVE (and clears edit mode if turning off), emitting events and setting force_window_sync.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Overlay Window Bounds Sync and Click-Through Orchestration",
+          "lineRange": [
+            507,
+            633
+          ],
+          "explanation": "Every 4th tick (200ms) or immediately after a hotkey transition, the task updates the 'overlay' WebviewWindow. When both active and edit_mode are false it hides the window; in edit_mode it disables click-through (set_ignore_cursor_events(false)), focuses the window, and either snaps to GameRect or maximizes if no game is open; in live mode it shows the window with click-through and always-on-top re-asserted only when the game is found, focused, unpaused, and non-minimized.",
+          "tourOrder": 7
+        }
+      ]
+    },
+    "src/lib/overlayManager.ts": {
+      "overview": "src/lib/overlayManager.ts coordinates overlay visibility, Full-Screen Edit Mode, and global toggle hotkeys between the main Hub window, the standalone overlay window, and the Rust backend. It mirrors active, edit-mode, and hotkey state in localStorage, emits same-window DOM CustomEvents for reactive hooks, and invokes Tauri IPC commands on the Rust overlay module. At module load in Tauri, it synchronizes the saved shortcut with Rust and subscribes to backend hotkey events so external Esc or Ctrl+Shift+H presses stay in sync across windows.",
+      "sections": [
+        {
+          "title": "State Types, localStorage Keys, and Startup Cleanup",
+          "lineRange": [
+            6,
+            47
+          ],
+          "explanation": "Defines OverlayGameRect and OverlaySystemState interfaces matching Rust's overlay structs, along with localStorage keys and DEFAULT_OVERLAY_TOGGLE_HOTKEY ('Ctrl+Shift+H'). On startup it clears stale myhub_overlay_edit_mode and myhub_overlay_force_preview entries so edit mode never persists across sessions, and exposes synchronous readers isOverlayActive(), isOverlayEditMode(), and getOverlayToggleHotkey()."
+        },
+        {
+          "title": "Global Toggle Hotkey Persistence and Sync",
+          "lineRange": [
+            49,
+            74
+          ],
+          "explanation": "setOverlayToggleHotkey() validates and registers the shortcut with Rust via invoke('set_overlay_toggle_hotkey') before saving it to localStorage and broadcasting an 'overlay-toggle-hotkey-change' CustomEvent. setOverlayHotkeyRecording() pauses Rust hotkey detection during UI key capture, and syncOverlayToggleHotkey() pushes the persisted shortcut to Rust on startup.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Active and Edit Mode Controllers",
+          "lineRange": [
+            79,
+            123
+          ],
+          "explanation": "setOverlayActive() and setOverlayEditMode() update localStorage, dispatch 'overlay-active-change' and 'overlay-edit-mode-change' CustomEvents, and invoke set_overlay_active_state or set_overlay_edit_mode_state in Rust. Turning off the overlay also forces edit mode off and explicitly hides the 'overlay' WebviewWindow, while entering edit mode automatically activates the overlay.",
+          "tourOrder": 7
+        },
+        {
+          "title": "System State Query and Rust Event Bridge",
+          "lineRange": [
+            125,
+            150
+          ],
+          "explanation": "getOverlaySystemState() queries Rust's get_overlay_system_state command for live window and focus diagnostics. When running inside Tauri, the module immediately syncs the toggle hotkey and listens for Rust's 'overlay-edit-mode-changed' and 'overlay-active-changed' events, mirroring backend-triggered changes back into localStorage and DOM CustomEvents.",
+          "tourOrder": 7
+        }
+      ]
+    },
+    "src/pages/OverlayWindow.tsx": {
+      "overview": "src/pages/OverlayWindow.tsx is the React entrypoint rendered inside the separate transparent, always-on-top overlay WebView2 window. It reads live telemetry from TelemetryContext and HUD layout settings from useOverlayConfig, ensuring the HUD renders only while actively driving (connected, unpaused, and focused) or during Full-Screen Edit Mode. In edit mode, it switches into an interactive editor featuring a draggable floating toolbar for scaling, resetting, saving, and hiding the overlay over live or mock telemetry.",
+      "sections": [
+        {
+          "title": "Overlay State, Toolbar Drag Refs, and Viewport Clamping",
+          "lineRange": [
+            23,
+            71
+          ],
+          "explanation": "Initializes overlay config, active/edit-mode state, and the floating editor toolbar's position (persisted in localStorage under myhub_hud_editor_pos). A window resize listener clamps toolbarPos within 8px of viewport edges using toolbarRef dimensions so the toolbar stays reachable when switching resolutions or snapping to the game window."
+        },
+        {
+          "title": "Cross-Window Event Listeners and Transparent Document Setup",
+          "lineRange": [
+            73,
+            110
+          ],
+          "explanation": "Subscribes to 'overlay-active-change', 'overlay-edit-mode-change', and cross-window 'storage' events to react immediately when the main Hub window or Rust global hotkeys toggle state. A separate effect sets transparent backgrounds, zero body padding, and hidden overflow on documentElement and body so the WebView2 layer composites cleanly over the game.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Driving Visibility Gate and Edit-Mode Escape Shortcut",
+          "lineRange": [
+            112,
+            137
+          ],
+          "explanation": "Computes isDrivingScreen from globalTelemetry.telemetry.data: the game must be connected, not paused, and focused (defaulting focused to true if omitted). A keydown listener catches Escape or Ctrl+Shift+O while in edit mode to call setOverlayEditMode(false) directly from inside the overlay window.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Toolbar Actions and Pointer-Capture Dragging",
+          "lineRange": [
+            139,
+            218
+          ],
+          "explanation": "Implements handleScaleChange() (clamped between 0.6 and 1.6 in 0.05 steps), handleSaveAndExit(), handleResetAll() (resetting widget config and toolbar position), and handleClose() (disabling edit/active state and hiding appWindow). Pointer-capture handlers (handleToolbarPointerDown/Move/Up) drag the floating toolbar while ignoring clicks on child buttons."
+        },
+        {
+          "title": "Conditional Render Gate, Floating Editor Toolbar, and Live Canvas",
+          "lineRange": [
+            220,
+            337
+          ],
+          "explanation": "Returns null if the overlay master switch is off (and not editing) or if in live mode while not actively driving. When visible, it substitutes mockTelemetryData during edit mode if no game is connected, renders the floating HUD Editor toolbar when isEditMode is true, and mounts OverlayCanvas with interactive dragging and setWidgetPosition wired up.",
+          "tourOrder": 7
+        }
+      ]
+    },
+    "src/hooks/useOverlayConfig.ts": {
+      "overview": "src/hooks/useOverlayConfig.ts manages the persistent HUD widget layout and style configuration across both the Studio page and the live overlay window. It stores the OverlayConfig in localStorage under 'myhub-overlay-config-v2', strips deprecated widget types like 'media' and 'brand', and synchronizes every mutation across windows via DOM CustomEvents, storage events, and Tauri's global event bus. Components consume its memoized helpers to update style settings, toggle widgets, reposition bars, or reset to defaults.",
+      "sections": [
+        {
+          "title": "Cross-Window Broadcast and Legacy Widget Sanitization",
+          "lineRange": [
+            5,
+            42
+          ],
+          "explanation": "broadcastConfig() persists config JSON to localStorage, fires a local 'overlay-config-change' CustomEvent, and emits Tauri's 'overlay-config-changed' event so the separate overlay WebView receives updates in real time. VALID_WIDGET_TYPES and sanitizeConfig() filter out unsupported or removed legacy widget types ('media' and 'brand').",
+          "tourOrder": 7
+        },
+        {
+          "title": "Lazy State Initialization and Config Merging",
+          "lineRange": [
+            44,
+            73
+          ],
+          "explanation": "Initializes React state by parsing 'myhub-overlay-config-v2' from localStorage and deep-merging style defaults from DEFAULT_OVERLAY_CONFIG. If sanitizeConfig() removes any legacy widgets during load, the cleaned array is immediately written back to localStorage."
+        },
+        {
+          "title": "Multi-Channel Synchronization Effect",
+          "lineRange": [
+            75,
+            113
+          ],
+          "explanation": "Registers listeners for browser 'storage' events, same-window 'overlay-config-change' events, and Tauri's cross-window 'overlay-config-changed' event (cleaning up the unlisten callback on unmount). Incoming payloads pass through sanitizeConfig() before updating React state.",
+          "tourOrder": 7
+        },
+        {
+          "title": "Mutation Callbacks",
+          "lineRange": [
+            115,
+            222
+          ],
+          "explanation": "Provides useCallback-memoized setters—saveConfig, updateStyle, toggleWidget, setWidgetAnchor, setWidgetPosition, setWidgetOption, and resetConfig—that compute the next immutable OverlayConfig, update local state, and invoke broadcastConfig() so both windows stay synchronized."
+        }
+      ]
+    },
+    "src/pages/Overlay.tsx": {
+      "overview": "src/pages/Overlay.tsx implements the In-Game HUD Overlay configuration studio inside the main Hub window. Drivers can enable or disable the overlay, launch Full-Screen Edit Mode in the separate overlay window, adjust global scale, glass opacity, and metric/imperial units, record a custom global show/hide hotkey, and toggle individual HUD bars and their sub-options. It also exports mockTelemetryData for edit-mode previews when no simulator is running and supports JSON layout import/export.",
+      "sections": [
+        {
+          "title": "Studio Mock Telemetry Fixture",
+          "lineRange": [
+            47,
+            167
+          ],
+          "explanation": "Defines and exports mockTelemetryData, a complete TelemetryData snapshot depicting a Scania S 730 V8 hauling Industrial Machinery from Rotterdam to Berlin. OverlayWindow consumes this fixture during Edit Mode whenever the simulator is not connected so users can position populated bars.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Widget Metadata Registry",
+          "lineRange": [
+            169,
+            282
+          ],
+          "explanation": "Declares SimpleOptionButton and WIDGET_METAS, a strongly typed Record<WidgetType, WidgetMeta> mapping all 8 supported HUD bars (session, telemetry, indicators, job, fuel, condition, navigation, notifications) to display labels, Lucide icons, descriptions, and per-item option keys.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Studio State Sync and Interactive Hotkey Recorder",
+          "lineRange": [
+            284,
+            406
+          ],
+          "explanation": "Synchronizes hudActive, editMode, and toggleHotkey with external CustomEvents from overlayManager. When recordingHotkey is true, a capturing keydown listener calls setOverlayHotkeyRecording(true), maps KeyboardEvent.code values (letters, digits, F1–F12, Numpad, and punctuation), requires a modifier unless using a function/navigation key, blocks the reserved Ctrl+Shift+O combo, and saves via setOverlayToggleHotkey()."
+        },
+        {
+          "title": "Mode Toggles and Layout JSON Import/Export",
+          "lineRange": [
+            408,
+            473
+          ],
+          "explanation": "handleToggleHud() toggles the master overlay switch (turning off edit mode when disabled), while handleToggleEditMode() activates the overlay if needed and enters Full-Screen Edit Mode; an unmount effect exits edit mode automatically when navigating away. handleExportJson() downloads 'my-hub-overlay-config.json' via a Blob URL, and handleImportJson() validates parsed JSON containing a widgets array before calling setConfig().",
+          "tourOrder": 8
+        },
+        {
+          "title": "Studio Header, Borderless Notice, and Global Style Controls",
+          "lineRange": [
+            475,
+            620
+          ],
+          "explanation": "Renders the page header with UiverseSwitch for Overlay Active, the Full-Screen Edit Mode toggle, Settings link, Reset Layout, Export, and Import controls, followed by an amber warning explaining why ETS2/ATS must run in Borderless or Windowed graphics mode rather than Exclusive Fullscreen. Below that, a 3-column grid controls HUD Scale (0.6–1.5), Glass Bar Opacity (0.2–1.0), and Measurement Units (metric/imperial via LiquidRadio).",
+          "tourOrder": 8
+        },
+        {
+          "title": "Quick Show/Hide Hotkey Configuration Panel",
+          "lineRange": [
+            622,
+            685
+          ],
+          "explanation": "Displays the active global show/hide shortcut, a button to enter or cancel hotkey recording mode, a Reset button back to DEFAULT_OVERLAY_TOGGLE_HOTKEY when customized, and a Disable button that clears the hotkey to an empty string."
+        },
+        {
+          "title": "Per-Bar Widget Toggles and Shortcut Keys Reference",
+          "lineRange": [
+            687,
+            846
+          ],
+          "explanation": "Filters config.widgets to exclude legacy 'media'/'brand' entries and renders a card per widget using WIDGET_METAS with an enable switch and SimpleOptionButton chips wired to setWidgetOption(). The bottom section summarizes the three HUD keyboard controls: the customizable global toggle, Esc to save and exit edit mode, and Ctrl+Shift+O as an emergency global exit.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "src/components/overlay/OverlayCanvas.tsx": {
+      "overview": "src/components/overlay/OverlayCanvas.tsx is the shared absolute-positioned container that renders enabled HUD widgets at percentage coordinates and applies global scale, opacity, and unit settings. It resolves telemetry and connection state from optional override props or falls back safely to TelemetryContext when available. When interactive is true during Edit Mode, each widget container supports pointer-capture drag-and-drop, clamping positions within the canvas bounds and reporting updated coordinates via onPositionChange.",
+      "sections": [
+        {
+          "title": "Canvas Props, Safe Telemetry Resolution, and Style Defaults",
+          "lineRange": [
+            15,
+            59
+          ],
+          "explanation": "OverlayCanvas accepts config, optional telemetryOverride/connectedOverride, an interactive flag, and onPositionChange. It calls useGlobalTelemetry() inside a try/catch so previews work even outside TelemetryProvider, clamps backgroundOpacity between 0.1 and 1 (defaulting to 0.85), reads scale and units, and initializes pointer-drag refs.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Anchor-to-Percentage Defaults and Pointer-Capture Dragging",
+          "lineRange": [
+            60,
+            127
+          ],
+          "explanation": "getWidgetPos() returns widget.position when present or maps WidgetAnchor presets (top-left, top-center, top-right, bottom-left, bottom-right) to default percentage coordinates. In interactive mode, handlePointerDown captures the pointer and records initial coordinates, while handlePointerMove converts pixel deltas against containerRef bounds into clamped 0.5%–96% coordinates rounded to one decimal place.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Widget Dispatcher and Scaled Absolute Layout",
+          "lineRange": [
+            129,
+            208
+          ],
+          "explanation": "renderWidgetContent() dispatches across all 8 widget components (SessionWidget, TelemetryWidget, IndicatorsWidget, JobWidget, FuelWidget, ConditionWidget, NotificationsWidget, NavigationWidget). The canvas filters out disabled or legacy 'brand'/'media' widgets, positions each wrapper via percentage left/top styles with transformOrigin 'top left' and scale(scale), and shows a hover GripHorizontal badge while interactive.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "src/components/overlay/widgets/TelemetryWidget.tsx": {
+      "overview": "src/components/overlay/widgets/TelemetryWidget.tsx renders the compact single-line Speed & Gear Bar for the in-game HUD. Wrapped in React.memo for low overhead during high-frequency telemetry polling, it converts speeds and speed limits between metric and imperial units, formats gears, computes a color-coded RPM bar, and turns truck heading radians into a compass readout. Every sub-element honors per-widget visibility flags configured in the HUD Studio.",
+      "sections": [
+        {
+          "title": "Widget Props and Formatting Helpers",
+          "lineRange": [
+            6,
+            27
+          ],
+          "explanation": "Defines WidgetProps shared across HUD bar components along with two pure formatters: getCompassCardinal() converts heading radians into normalized 0–359° bearings paired with 8-point cardinal labels, and formatGear() prefers displayedGear over raw gear, mapping 0 to 'N', negative values to 'R#', and forward gears to 'D#'."
+        },
+        {
+          "title": "Unit Conversion, Dynamic RPM Scaling, and Option Flags",
+          "lineRange": [
+            29,
+            70
+          ],
+          "explanation": "Converts truck.dash.speed and truck.navigation.speedLimit using 0.621371 when units is 'imperial'. It validates truck.dash.rpmMax within 1800–3500 (defaulting to 2500), computes rpmPercent, assigns emerald (#10b981), amber (#f59e0b), or red (#ef4444) thresholds via getRpmBarColor(), and reads showSpeed, showLimit, showGear, showRpm, showCruise, and showCompass flags.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Single-Line Telemetry Bar Layout",
+          "lineRange": [
+            71,
+            134
+          ],
+          "explanation": "Renders a compact 32px-tall (h-8) glass bar tinted with the configured background opacity. Conditionally displays the numeric speed and unit, a red-bordered speed limit badge when speedLimit > 0, the cyan gear pill, an animated RPM progress bar with numeric readout, an emerald 'CRUISE' badge when cruiseControl is active, and the Compass icon with cardinal bearing.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "src/components/overlay/widgets/JobWidget.tsx": {
+      "overview": "src/components/overlay/widgets/JobWidget.tsx renders the Active Delivery Bar in the HUD, supporting both standard freight contracts and passenger/coach jobs. When neither job.active nor busJob.active is true, it collapses into a minimal 'FREE ROAM' pill; otherwise it formats cargo mass or passenger count, payout, destination city, remaining navigation distance, and ETA. All metrics respect user-selected units and per-item visibility toggles.",
+      "sections": [
+        {
+          "title": "Widget Props, ETA Formatter, and Free Roam Fallback",
+          "lineRange": [
+            6,
+            44
+          ],
+          "explanation": "formatEta() formats remaining navigation seconds into 'Xh Ym' or 'Ym' (returning '--' when non-positive). JobWidget checks both job?.active and telemetry?.busJob?.active; if neither is active, it early-returns a compact h-7 'FREE ROAM' badge.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Freight vs. Passenger Payload and Navigation Metrics",
+          "lineRange": [
+            46,
+            65
+          ],
+          "explanation": "Identifies passenger contracts when cargo is 'Passengers' or busJob.active is set, using busJob.passengersEnteringPlanned or estimating at 75 kg per passenger, while freight mass above 500 kg is divided by 1000 into tonnes. Remaining distance converts meters to km or miles, clamping distances under 100 meters to 0 so arrival displays '0 km/mi', and reads showCargo, showDestination, showDistance, and showEta options.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Active Delivery Bar Layout",
+          "lineRange": [
+            66,
+            117
+          ],
+          "explanation": "Renders an h-8 single-line bar displaying truncated cargo name with '(X pax)' or '(Xt)', formatted dollar income when greater than zero, truncated destination city, and a bullet-separated remaining distance and ETA section.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "src/types/overlay.ts": {
+      "overview": "src/types/overlay.ts defines the canonical TypeScript schema and factory defaults for MY HUB's HUD overlay system. It enumerates the 8 supported WidgetType identifiers, anchor and percentage-position interfaces, global OverlayStyle settings, and the top-level OverlayConfig container. DEFAULT_OVERLAY_CONFIG (version 7) provides the out-of-the-box coordinates and enabled sub-options for every HUD bar.",
+      "sections": [
+        {
+          "title": "Overlay Widget and Configuration Type Schema",
+          "lineRange": [
+            1,
+            58
+          ],
+          "explanation": "Declares WidgetType (session, telemetry, job, fuel, condition, indicators, notifications, navigation), WidgetAnchor presets, percentage-based WidgetPosition (0–100), WidgetConfig with arbitrary boolean/string/number options, OverlayStyle (animations, backgroundOpacity, blur, scale, metric/imperial units, accentColor), and the versioned OverlayConfig root interface.",
+          "tourOrder": 8
+        },
+        {
+          "title": "Default HUD Layout and Widget Presets",
+          "lineRange": [
+            60,
+            177
+          ],
+          "explanation": "Exports DEFAULT_OVERLAY_CONFIG (version 7, 'waylog-overlay' kind) with full opacity, 1.0 scale, metric units, and all 8 widgets enabled by default. Each widget includes both a semantic anchor and initial percentage coordinates around the screen edges along with all individual bar item toggles set to true.",
+          "tourOrder": 8
+        }
+      ]
+    },
+    "src-tauri/src/rpc.rs": {
+      "overview": "This Rust module exposes Tauri IPC commands for Discord Rich Presence using the `discord_rich_presence` crate. It manages a thread-safe `DiscordIpcClient` and cached `client_id` inside `DiscordState`, enabling lazy connection and automatic socket recovery whenever Discord restarts or drops its named pipe. Frontend hooks invoke `init_discord_rpc`, `set_discord_rpc`, and `clear_discord_rpc` to keep driver status synchronized with live simulator telemetry.",
+      "sections": [
+        {
+          "title": "DiscordState Mutex-Guarded IPC State",
+          "lineRange": [
+            1,
+            16
+          ],
+          "explanation": "Imports `activity`, `DiscordIpc`, and `DiscordIpcClient` from `discord_rich_presence` and defines `DiscordState` with two `Mutex<Option<...>>` fields: `client` holds the active IPC handle and `client_id` retains the Discord application ID. Storing `client_id` separately allows later `set_discord_rpc` calls to construct a fresh client if the pipe closes.",
+          "tourOrder": 9
+        },
+        {
+          "title": "init_discord_rpc Command and Initial Pipe Handshake",
+          "lineRange": [
+            18,
+            38
+          ],
+          "explanation": "The `#[tauri::command] init_discord_rpc` saves `client_id` into `DiscordState`, instantiates `DiscordIpcClient::new(&client_id)`, and attempts `client.connect()`. On success it stores the connected client for reuse; on failure it clears `state.client` and returns a formatted error string so the frontend can retry later.",
+          "tourOrder": 9
+        },
+        {
+          "title": "set_discord_rpc Entry and Lazy Auto-Reconnect",
+          "lineRange": [
+            40,
+            60
+          ],
+          "explanation": "Before building an activity payload, `set_discord_rpc` locks `state.client` and checks if it is `None` (for example, if Discord was launched after MY HUB started). When disconnected but a `client_id` was previously registered, it opens a new `DiscordIpcClient` and connects transparently.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Building Activity Assets and Mid-Call Reconnect Recovery",
+          "lineRange": [
+            62,
+            110
+          ],
+          "explanation": "Constructs an `activity::Activity` with optional `details`, `state` (`state_text`), and `activity::Assets` (large/small image keys and hover texts). If `client.set_activity` fails because Discord reloaded or closed the named pipe, the command clears the stale client, performs one immediate reconnect attempt with the cached `client_id`, and retries `set_activity`.",
+          "tourOrder": 9
+        },
+        {
+          "title": "clear_discord_rpc Activity Cleanup",
+          "lineRange": [
+            112,
+            121
+          ],
+          "explanation": "Locks `state.client` and calls `client.clear_activity()` when a client is present, ignoring errors and returning `Ok(())` even if Discord is disconnected."
+        }
+      ]
+    },
+    "src/hooks/useDiscordRpc.tsx": {
+      "overview": "This React hook bridges live simulator telemetry to the Rust Discord Rich Presence backend every 15 seconds. It initializes the IPC connection once using a hardcoded Discord application ID (`DISCORD_CLIENT_ID`) and keeps the latest telemetry state in a mutable ref so the polling timer never restarts on every telemetry frame.",
+      "sections": [
+        {
+          "title": "Hook Dependencies and Stale-Closure-Safe dataRef",
+          "lineRange": [
+            1,
+            16
+          ],
+          "explanation": "Subscribes to `useTelemetry()` for `data`, `connected`, and `isJobActive`, and mirrors them into `dataRef` inside a `useEffect`. Because telemetry updates multiple times per second, reading from `dataRef.current` inside the 15-second interval avoids tearing down and recreating the timer.",
+          "tourOrder": 9
+        },
+        {
+          "title": "updateRpc Presence Formatting for Idle, Free Roam, and Active Jobs",
+          "lineRange": [
+            18,
+            53
+          ],
+          "explanation": "Guards execution with `isTauri()` so browser builds skip IPC calls, then defines `updateRpc` to invoke `set_discord_rpc` with one of three states: `'Idling in Main Menu'` / `'Awaiting dispatch'` when disconnected, `'Free Roaming'` with the truck brand and model when connected without freight, or `'Hauling <cargo>'` with `'<source> ➡️ <destination>'` when `isJobActive` and `data.job` are present.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Strict-Mode Init Guard and 15-Second Discord Rate-Limit Polling",
+          "lineRange": [
+            55,
+            73
+          ],
+          "explanation": "Uses `initialized.current` as an immediate lock to prevent React Strict Mode from invoking `init_discord_rpc` twice, fires `updateRpc()` as soon as the IPC handshake resolves, resets `initialized.current` on init error, and schedules `setInterval(updateRpc, 15000)` to respect Discord's 15-second activity update rate limit.",
+          "tourOrder": 9
+        }
+      ]
+    },
+    "src/hooks/useCombinedEvents.ts": {
+      "overview": "This TanStack Query hook aggregates convoy and VTC events from three distinct sources—internal Supabase tables (`vtc_events` and `event_participants`), TruckersMP (`useTruckersMP`), and TrucklineMP (`useTrucklineMP`). It executes all enabled network requests in parallel via `Promise.allSettled`, computes per-event RSVP counts, and returns sorted `vtcEvents`, `networkEvents`, `allEvents`, and per-source error diagnostics.",
+      "sections": [
+        {
+          "title": "Types and normalizeSupabaseTime Helper",
+          "lineRange": [
+            1,
+            22
+          ],
+          "explanation": "Defines `CombinedEventsResult` containing `vtcEvents`, `networkEvents`, `allEvents`, and partial source-keyed `errors`, along with `normalizeSupabaseTime` to convert space-separated SQL timestamps into ISO-8601 strings."
+        },
+        {
+          "title": "React Query Key and Parallel Promise.allSettled Fan-Out",
+          "lineRange": [
+            24,
+            65
+          ],
+          "explanation": "Builds `useCombinedEventsQuery` keyed on `user?.id` and VTC integration flags from `useVtcConfig()`. It checks whether TruckersMP and TrucklineMP are enabled with non-empty VTC IDs, then fires six concurrent queries (Supabase events, Supabase participants, TMP hosted/attending, and TLMP hosted/attending) inside `Promise.allSettled` so one failing API never blocks the rest.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Internal Supabase Event and RSVP Aggregation",
+          "lineRange": [
+            66,
+            108
+          ],
+          "explanation": "Builds `countByEvent` and `userJoined` lookups from `event_participants` and maps each `vtc_events` row into a `UnifiedEvent` with `platform: 'internal'` and `scope: 'vtc_hosted'`, recording `errors.internal` if the Supabase query fails.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Merging, Error Tracking, and Chronological Sorting",
+          "lineRange": [
+            109,
+            152
+          ],
+          "explanation": "Normalizes TruckersMP results via `mapTruckersMPEvent`, appends TrucklineMP hosted and attending arrays, records platform errors when promises reject, and sorts `vtcEvents` (internal + hosted), `networkEvents` (attending), and `allEvents` in ascending `startTime` order with a 60-second `staleTime`.",
+          "tourOrder": 9
+        }
+      ]
+    },
+    "src/hooks/useTruckersMP.tsx": {
+      "overview": "This hook integrates with the TruckersMP v2 REST API to fetch VTC-hosted and attending convoys as well as player avatars. It routes requests through Tauri's HTTP plugin when running on desktop (falling back to browser `fetch` in web mode), maps API payloads into the shared `UnifiedEvent` contract, and syncs fetched player avatars to both Supabase `profiles` and local Tauri app data storage.",
+      "sections": [
+        {
+          "title": "TMPEvent Interface and Constants",
+          "lineRange": [
+            1,
+            54
+          ],
+          "explanation": "Re-exports `VTC_ID` from `DEFAULT_TMP_VTC_ID` and defines the `TMPEvent` interface covering event metadata, `departure`/`arrive` city objects, `startAt`/`meetupAt` timestamps, `attendances`, and `vtc` host info."
+        },
+        {
+          "title": "normalizeUtcIso, mapTruckersMPEvent, and httpGetJson",
+          "lineRange": [
+            56,
+            116
+          ],
+          "explanation": "Provides `normalizeUtcIso` to append missing `'Z'` UTC suffixes, `mapTruckersMPEvent` to translate `TMPEvent` fields into a `UnifiedEvent` (with `tmp-vtc-` or `tmp-` ID prefixes and canonical `truckersmp.com` URLs), and `httpGetJson` which selects `tauriFetch` on desktop and treats HTTP 404 as a non-throwing `{ __notFound: true }` marker.",
+          "tourOrder": 9
+        },
+        {
+          "title": "useTruckersMP State, Avatar URLs, and Supabase/Tauri Caching",
+          "lineRange": [
+            118,
+            191
+          ],
+          "explanation": "Manages `loading`/`error` state, formats direct avatar image URLs in `getPlayerAvatarUrl`, and implements `fetchPlayerAvatar`: it queries `/v2/player/{tmpId}`, updates `profiles.avatar_url` in Supabase by `user_id` or `tmp_id`, and downloads the PNG into `<appLocalDataDir>/avatars/{tmpId}.png` when running in Tauri.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Fetching Attending (getEvents) and VTC-Hosted (getVTCEvents) Convoys",
+          "lineRange": [
+            193,
+            249
+          ],
+          "explanation": "`getEvents` fetches `/v2/vtc/{id}/events/attending`, normalizes timestamps, filters out events older than two months, and sorts ascending; `getVTCEvents` fetches `/v2/vtc/{id}/events` and normalizes `startAt`/`meetupAt` for VTC-hosted convoys.",
+          "tourOrder": 9
+        },
+        {
+          "title": "ID Validation and Hook Return API",
+          "lineRange": [
+            251,
+            265
+          ],
+          "explanation": "Exposes `isValidTMPId` (numeric regex validation) alongside loading/error state and all avatar and event fetchers."
+        }
+      ]
+    },
+    "src/hooks/useTrucklineMP.tsx": {
+      "overview": "This hook provides a resilient client for the TrucklineMP REST API, supporting VTC-hosted events, user avatar synchronization, and extensible endpoint slots for attending events and game servers. Because TrucklineMP responses may vary across endpoints or versions, its mappers and array unwrappers defensively normalize multiple field naming conventions into `UnifiedEvent` and `UnifiedServer` models.",
+      "sections": [
+        {
+          "title": "TLMP_ENDPOINTS Registry and Bearer-Authenticated httpGetJson",
+          "lineRange": [
+            1,
+            46
+          ],
+          "explanation": "Centralizes REST endpoint builders (`userProfile`, `vtcEvents`, and optional `vtcAttendingEvents`/`servers` slots) against `TLMP_API_BASE_URL`, attaches an optional `Authorization: Bearer` header from `TLMP_API_KEY`, and executes GET requests via `tauriFetch` or browser `fetch`.",
+          "tourOrder": 9
+        },
+        {
+          "title": "Defensive Response Normalizers",
+          "lineRange": [
+            48,
+            88
+          ],
+          "explanation": "Implements `normalizeUtcIso` for UTC timestamps, `unwrapArray` to extract arrays from top-level or nested keys (`events`, `data`, `response`, `items`), and `extractAvatarUrl` to locate avatar URLs across multiple camelCase and snake_case response shapes."
+        },
+        {
+          "title": "mapTrucklineEvent and mapTrucklineServer Schema Adapters",
+          "lineRange": [
+            90,
+            184
+          ],
+          "explanation": "`mapTrucklineEvent` normalizes heterogeneous event fields (IDs, string or object departure/arrival locations, relative external URLs, confirmed/unsure counts, and `tlmp-vtc-`/`tlmp-` ID prefixes) into `UnifiedEvent`, while `mapTrucklineServer` converts server payloads into `UnifiedServer`.",
+          "tourOrder": 9
+        },
+        {
+          "title": "fetchPlayerAvatar Profile Sync and Local Disk Caching",
+          "lineRange": [
+            186,
+            242
+          ],
+          "explanation": "Queries `TLMP_ENDPOINTS.userProfile`, writes any resolved `avatarUrl` back to Supabase `profiles` when `userId` is supplied, and persists the image locally under `<appLocalDataDir>/avatars/tlmp_<safeName>.png` in Tauri builds.",
+          "tourOrder": 9
+        },
+        {
+          "title": "VTC Events, Optional Attending/Server Slots, and Hook Return",
+          "lineRange": [
+            244,
+            313
+          ],
+          "explanation": "Implements `getVTCEvents` (with loading/error tracking and chronological sorting) plus `getAttendingEvents` and `getServers` that safely return empty arrays unless their optional endpoint builders in `TLMP_ENDPOINTS` are configured.",
+          "tourOrder": 9
+        }
+      ]
+    },
+    "src/pages/Dashboard.tsx": {
+      "overview": "This page serves as the driver command center inside `AppLayout`, combining fleet-wide KPIs, active announcements, featured convoys, Recharts weekly trends, personal stats, and the top-driver leaderboard. It also runs two background lifecycle tasks on mount: a 30-second SQLite-to-Supabase offline job sync loop and a 3-minute `profiles.last_seen` heartbeat.",
+      "sections": [
+        {
+          "title": "Imports, Announcement Interface, and HSL Chart Palettes",
+          "lineRange": [
+            1,
+            69
+          ],
+          "explanation": "Imports fleet/personal stat hooks, `useEventReminders`, `useLocalDb`, `GlassCard` primitives, `FeaturedEventsCarousel`, and Recharts components, and defines the `Announcement` type alongside HSL color constants for charts."
+        },
+        {
+          "title": "Data Hooks, Announcements Fetch, Offline Sync Worker, and Presence Heartbeat",
+          "lineRange": [
+            70,
+            136
+          ],
+          "explanation": "Loads fleet, personal, and weekly stats, invokes `useEventReminders()`, fetches up to 3 active Supabase `announcements`, runs `syncJobsToSupabase()` immediately and every 30 seconds, and updates `profiles.last_seen` immediately and every 3 minutes while mounted.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Formatting Helpers, Top-5 Pie Data, and CustomTooltip",
+          "lineRange": [
+            138,
+            182
+          ],
+          "explanation": "Defines `formatNumber` (`K`/`M` suffixes) and `formatCurrency`, derives `pieData` from the top 5 leaderboard drivers, maps announcement priority border styles, and renders a themed Recharts `CustomTooltip`."
+        },
+        {
+          "title": "Header, Expandable Markdown Announcements, Approval Banner, and Fleet KPI Grid",
+          "lineRange": [
+            183,
+            307
+          ],
+          "explanation": "Renders the welcome banner, active announcements with `MarkdownView` and expand/collapse toggles for long content, an HR pending-approval warning when `!isApproved`, skeleton placeholders or 4 `StatCard` fleet KPIs, and `FeaturedEventsCarousel`.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Weekly Distance AreaChart and Weekly Revenue BarChart",
+          "lineRange": [
+            308,
+            393
+          ],
+          "explanation": "Displays two responsive Recharts visualizations fed by `weeklyData`: a gradient-filled `AreaChart` for daily kilometers driven and a gradient `BarChart` for daily revenue, both respecting the user's `chartAnimations` preference.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Personal Quick Stats, Top Drivers Leaderboard, and Fleet Summary Footer",
+          "lineRange": [
+            395,
+            528
+          ],
+          "explanation": "Pairs a 2x2 `MiniStat` grid of personal stats with a scrollable ranked `leaderboard` (highlighting top-3 medals and avatars) and closes with a 4-column `GlassCard` footer summarizing fleet fuel, expenses, net profit, and total cargo weight.",
+          "tourOrder": 10
+        }
+      ]
+    },
+    "src/pages/Telemetry.tsx": {
+      "overview": "This page hosts the Titan Omega live telemetry console, pairing the full `TelemetryPanel` diagnostics view with manual job logging and offline SQLite sync visibility. Drivers can inspect current haul progress, trigger a deduplicated manual job submission (with Sentry diagnostics for zero-distance anomalies and Discord webhook notifications), and monitor or force-sync pending local jobs.",
+      "sections": [
+        {
+          "title": "Global Telemetry Context, Relative Sync Clock, and handleManualSync",
+          "lineRange": [
+            1,
+            68
+          ],
+          "explanation": "Reads live `telemetry` and `logger` state from `useGlobalTelemetry()` alongside SQLite queue metrics from `useLocalDb()`, ticks `nowTick` every 15 seconds to format `lastSyncedText`, and defines `handleManualSync` to flush pending jobs with toast feedback.",
+          "tourOrder": 10
+        },
+        {
+          "title": "handleAutoLogJob Validation, Deduplication, and Zero-Distance Sentry Snapshot",
+          "lineRange": [
+            69,
+            120
+          ],
+          "explanation": "Checks user approval and `prepareJobData()`, prevents duplicate manual submissions via `lastSyncedJobId.current`, and dynamically imports `@sentry/react` to capture diagnostic telemetry (odometer, planned distance, reconnects, ferry usage) whenever a manually logged `'delivered'` job reports `distance_km === 0`.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Local SQLite Persistence, Discord Webhook Dispatch, and Supabase Sync Trigger",
+          "lineRange": [
+            121,
+            191
+          ],
+          "explanation": "Builds the full `job_logs` payload including DLL V2 truck/trailer and fuel metadata, persists it offline-first via `saveJobLocally`, dispatches a deduplicated `'job_completed'` embed via `sendDiscordWebhook`, and triggers `syncJobsToSupabase()`.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Titan Omega Header, TelemetryPanel, and VTC Auto-Logger Card",
+          "lineRange": [
+            192,
+            256
+          ],
+          "explanation": "Displays connection status (`186 Channels Active` vs. `Offline`), embeds `<TelemetryPanel />` in the main 2-column area, and renders the VTC Auto-Logger sidebar card showing active route, cargo, income, driven distance, and the `Log to VTC` button.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Offline Queue Sync Status Card and Manual Sync Controls",
+          "lineRange": [
+            258,
+            330
+          ],
+          "explanation": "Renders the Sync status `GlassCard` displaying whether uploads are active, `All synced`, or waiting in the local queue (`pendingCount`), along with `lastSyncedText` and a `Sync Now` button.",
+          "tourOrder": 10
+        }
+      ]
+    },
+    "src/pages/FleetOverview.tsx": {
+      "overview": "This analytics page provides a multi-tab deep dive into combined VTC performance using `useFleetStats`. It computes month-over-month percentage trends for KPI cards and renders four interactive Recharts views—Monthly Performance, Distance Trend, Cargo Distribution by industry sector (with search filtering and active donut sectors), and Popular Routes—both in an overview grid and expanded single-tab detail views.",
+      "sections": [
+        {
+          "title": "Fleet Stats Hook, Formatters, and Month-over-Month Trends",
+          "lineRange": [
+            1,
+            112
+          ],
+          "explanation": "Consumes `stats`, `monthlyData`, `categoryDistribution`, and `routeData` from `useFleetStats()`, sets up search and donut hover state, and computes `distanceTrend`, `revenueTrend`, and `profitTrend` deltas between the latest two entries in `monthlyData`.",
+          "tourOrder": 10
+        },
+        {
+          "title": "renderMonthlyCard Income vs. Expenses AreaChart and Breakdown Table",
+          "lineRange": [
+            113,
+            229
+          ],
+          "explanation": "Renders a dual-series Recharts `AreaChart` comparing monthly income against operational expenses; when `isExpanded` is true, it also renders a per-month financial breakdown table showing trips, distance, revenue, expenses, and net profit.",
+          "tourOrder": 10
+        },
+        {
+          "title": "renderDistanceCard Mileage LineChart and Monthly Grid",
+          "lineRange": [
+            231,
+            315
+          ],
+          "explanation": "Renders a gradient-stroked Recharts `LineChart` of monthly fleet kilometers with a `total_distance` badge, adding a responsive 6-column monthly mileage card grid in expanded mode.",
+          "tourOrder": 10
+        },
+        {
+          "title": "CargoCustomTooltip and Expanded Searchable Industry Sector Donut View",
+          "lineRange": [
+            317,
+            545
+          ],
+          "explanation": "Defines `CargoCustomTooltip` and the expanded `renderCargoCard` layout: a Recharts `PieChart` donut with custom `Sector` hover expansion (`hoveredCategoryIndex`) paired with total deliveries/tonnage/sector cards, a live keyword search input, and ranked progress bars.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Compact Grid Cargo Donut View and Empty State",
+          "lineRange": [
+            546,
+            637
+          ],
+          "explanation": "Implements the compact `All Charts` grid layout for `renderCargoCard` with a smaller donut chart, 2-column sector legend grid, and fallback empty-state card when no cargo loads exist."
+        },
+        {
+          "title": "renderRoutesCard Horizontal BarChart, Corridor KPIs, and Top Lanes Table",
+          "lineRange": [
+            639,
+            783
+          ],
+          "explanation": "Renders a horizontal Recharts `BarChart` of `routeData` sorted by trips, displays Top Corridor/Most Active/Avg. Mileage summary tiles in grid mode, and shows a full Top Lanes Details table with estimated total mileage in expanded mode.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Page Header, Error Retry Banner, and Primary/Secondary StatCard Grids",
+          "lineRange": [
+            785,
+            874
+          ],
+          "explanation": "Renders the refreshable page header, a database error banner with a retry button when `error` is set, and two 4-column `StatCard` rows covering distance, revenue, expenses, profit, deliveries, fuel, active drivers, and load weight.",
+          "tourOrder": 10
+        },
+        {
+          "title": "5-Tab Analytics Switcher and Profit & Loss Summary",
+          "lineRange": [
+            875,
+            981
+          ],
+          "explanation": "Organizes `All Charts` and the four expanded chart tabs inside Radix `Tabs`, followed by a 5-column Profit & Loss Summary card estimating fuel costs (`total_fuel * 1.5`) alongside other expenses and net profit.",
+          "tourOrder": 10
+        }
+      ]
+    },
+    "src/pages/MyStats.tsx": {
+      "overview": "This page presents an individual driver's personal career metrics and recent delivery history via `usePersonalStats(user?.id)`. It aggregates recent jobs into daily buckets for Recharts performance and damage charts, displays a sticky-header table of the last 50 deliveries, and summarizes lifetime fuel, average income, and average distance per job.",
+      "sections": [
+        {
+          "title": "Personal Stats Hooks and Number/Currency Formatters",
+          "lineRange": [
+            1,
+            59
+          ],
+          "explanation": "Loads `stats`, `recentJobs`, and `loading` from `usePersonalStats(user?.id)` along with `chartAnimations`, and defines `formatNumber` and `formatCurrency` helpers."
+        },
+        {
+          "title": "Daily Job Aggregation (chartData) and Multi-Metric CustomTooltip",
+          "lineRange": [
+            60,
+            108
+          ],
+          "explanation": "Reduces `recentJobs` by formatted `delivery_date` (`MMM dd`), sums distance and income, averages daily damage percentages, sorts chronologically, keeps the most recent 7 days as `chartData`, and formats units per series in `CustomTooltip`.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Skeleton Loading State and Lifetime Personal KPI StatCard Grid",
+          "lineRange": [
+            109,
+            165
+          ],
+          "explanation": "Displays skeleton placeholders while initial stats load, then renders four `StatCard` tiles for lifetime distance, completed deliveries, total earnings, and average damage percentage.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Recent Performance ComposedChart and Damage History BarChart",
+          "lineRange": [
+            166,
+            260
+          ],
+          "explanation": "Renders a `ComposedChart` overlaying a distance `Area` with an income `Line`, paired beside a gradient `BarChart` of daily average cargo damage, with empty states when `chartData` is empty.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Sticky-Header Recent Deliveries Table and Summary Cards",
+          "lineRange": [
+            261,
+            399
+          ],
+          "explanation": "Renders up to 50 rows from `recentJobs` inside a scrollable table with sticky headers (date, route, cargo, XP, distance, income, damage, and status badge) plus three bottom `GlassCard` summaries for total fuel used, average income per job, and average distance per job.",
+          "tourOrder": 10
+        }
+      ]
+    },
+    "src/pages/Events.tsx": {
+      "overview": "This page coordinates multi-source VTC and network convoys powered by `useCombinedEventsQuery`. Drivers can filter events across Internal, TruckersMP, and TrucklineMP platforms, RSVP to internal events, and trigger native desktop reminders, while staff members can create, edit, delete, and broadcast realtime event alerts across online clients.",
+      "sections": [
+        {
+          "title": "Imports and PlatformBadge Helper",
+          "lineRange": [
+            1,
+            68
+          ],
+          "explanation": "Imports UI primitives, `useCombinedEventsQuery`, `sendNativeNotification`, and `UnifiedEvent` types, and defines `PlatformBadge` to color-code Internal VTC, TruckersMP, and TrucklineMP events."
+        },
+        {
+          "title": "useCombinedEventsQuery State, Staff CRUD, and Supabase RSVP Handlers",
+          "lineRange": [
+            69,
+            196
+          ],
+          "explanation": "Reads `vtcEvents` and `networkEvents` from `useCombinedEventsQuery()`, manages dialog and filter state, and implements `handleCreateEvent`, `handleUpdateEvent`, `handleDeleteEvent` on `vtc_events` plus `handleRSVP` toggles on `event_participants`, invalidating the `['combinedEvents']` query after every mutation.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Form Helpers, Status/Game Badges, and Platform/Time Partitioning",
+          "lineRange": [
+            198,
+            273
+          ],
+          "explanation": "Provides `resetForm` and `openEditDialog` (slicing ISO timestamps to `datetime-local` precision), badge styling helpers for ETS2/ATS and event statuses, and partitions `vtcEvents` into `upcomingVTCEvents` and `pastVTCEvents` while applying `platformFilter`.",
+          "tourOrder": 10
+        },
+        {
+          "title": "Page Header, Platform Filter Pills, VTC & Network Tabs, and Edit Dialog",
+          "lineRange": [
+            274,
+            491
+          ],
+          "explanation": "Renders the refresh action, staff-only `Create Event` dialog, `VTC Events` vs. `Attending` tabs with platform filter pills, paginated network event count selector (`5` to `All`), and the shared `Edit Event` dialog.",
+          "tourOrder": 10
+        },
+        {
+          "title": "EventForm Dialog Fields for Staff Event Authoring",
+          "lineRange": [
+            493,
+            658
+          ],
+          "explanation": "Implements the controlled `EventForm` component used by both create and edit dialogs, capturing title, event type, ETS2/ATS game, departure/arrival cities and landmarks, start/meetup datetimes, server name, max participants, description, and banner/route URLs."
+        },
+        {
+          "title": "VTCEventCard with Desktop Reminders, Staff Broadcasts, and RSVP/External Links",
+          "lineRange": [
+            660,
+            854
+          ],
+          "explanation": "Renders VTC-hosted event cards with optional banners, route info, UTC times, local `sendNativeNotification` reminders, staff-only `supabase.channel('aura-broadcasts').httpSend('event-alert', ...)` push alerts, internal edit/delete buttons, and Join/Leave RSVP or external platform links.",
+          "tourOrder": 10
+        },
+        {
+          "title": "NetworkEventCard for Partner TruckersMP and TrucklineMP Convoys",
+          "lineRange": [
+            856,
+            957
+          ],
+          "explanation": "Displays partner and attending network convoys with featured/host VTC badges, confirmed and unsure attendance counts, server names, and outbound links to TruckersMP or TrucklineMP.",
+          "tourOrder": 10
+        }
+      ]
+    },
+    "supabase/migrations/20260107143424_bd7db201-fb7c-4de6-bddf-b12737ab570d.sql": {
+      "overview": "This initial Supabase migration defines the foundational PostgreSQL schema, enums, Row Level Security (RLS) policies, triggers, and RPC analytics functions for MY HUB. It establishes the eight-tier VTC role hierarchy (`app_role`), driver approval workflow (`approval_status`), and core tables (`profiles`, `user_roles`, `job_logs`, `system_logs`, `app_settings`). Security-definer helper functions prevent recursive RLS lookups while server-side triggers automate profile creation and timestamp maintenance.",
+      "sections": [
+        {
+          "title": "Enums, Profiles, and Role Assignments",
+          "lineRange": [
+            1,
+            37
+          ],
+          "explanation": "Defines `public.app_role` (eight roles from `developer` and `superadmin` down to `driver`) and `public.approval_status` (`pending`, `approved`, `rejected`). Creates `public.profiles` linked 1:1 to `auth.users` with a unique `username` and optional TruckersMP ID (`tmp_id`), alongside a separate `public.user_roles` join table enforcing `(user_id, role)` uniqueness to isolate authorization from user-editable profile data.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Job Logs, Audit Trail, and App Settings",
+          "lineRange": [
+            39,
+            75
+          ],
+          "explanation": "Creates `public.job_logs` to record delivery distance, cargo, fuel, income, expenses, damage percentage, and route cities, plus `public.system_logs` for auditing HR/admin mutations and `public.app_settings` as a key-value JSONB configuration store.",
+          "tourOrder": 11
+        },
+        {
+          "title": "RLS Activation and Security-Definer Helpers",
+          "lineRange": [
+            77,
+            125
+          ],
+          "explanation": "Enables Row Level Security across all five tables and defines `STABLE SECURITY DEFINER` functions (`has_role`, `is_staff`, `is_approved`) pinned to `search_path = public`. Running these checks as `SECURITY DEFINER` avoids infinite RLS recursion when policies on `user_roles` or `profiles` inspect role membership.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Table-Level RLS Access Policies",
+          "lineRange": [
+            127,
+            225
+          ],
+          "explanation": "Enforces least-privilege access for authenticated users: drivers can view/update their own profile, view their own roles, and insert `job_logs` only when `is_approved(auth.uid())` is true, with a 24-hour window to edit or delete recent logs. Staff (`developer`, `superadmin`, `founder`, `management`, `hr`) can read/update profiles and logs and write `system_logs`, HR+ roles manage `user_roles`, and only `developer` can modify `app_settings`.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Updated-At Maintenance Triggers",
+          "lineRange": [
+            227,
+            242
+          ],
+          "explanation": "Defines `public.update_updated_at_column()` in PL/pgSQL and attaches `BEFORE UPDATE` triggers (`update_profiles_updated_at` and `update_job_logs_updated_at`) so `updated_at` stays synchronized automatically on row edits.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Fleet Statistics and Leaderboard RPCs",
+          "lineRange": [
+            244,
+            300
+          ],
+          "explanation": "Exposes `public.get_fleet_stats()` and `public.get_leaderboard(limit_count)` as `SECURITY DEFINER` RPCs so any authenticated driver can read aggregated fleet totals (distance, deliveries, fuel, income, expenses, profit, active drivers, average load weight) and ranked approved-driver leaderboards without needing direct read access to all `job_logs` rows.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Signup Provisioning Trigger and Initial Seed",
+          "lineRange": [
+            302,
+            332
+          ],
+          "explanation": "Attaches `on_auth_user_created` to `auth.users` so `public.handle_new_user()` automatically creates a `profiles` row (deriving `username` from user metadata or the email prefix) and assigns the default `driver` role in `user_roles`, then seeds the initial `version` record (`1.0.0`) in `app_settings`.",
+          "tourOrder": 11
+        }
+      ]
+    },
+    "supabase/migrations/20260315000001_enhanced_telemetry_schema.sql": {
+      "overview": "This incremental migration expands `public.job_logs` to store granular vehicle and damage telemetry produced by the native DLL V2 plugin. Using idempotent `ADD COLUMN IF NOT EXISTS` statements, it captures truck/trailer identifiers, component-level wear percentages, fuel efficiency, special transport flags, and job market classifications.",
+      "sections": [
+        {
+          "title": "Vehicle, Component Damage, and Market Columns",
+          "lineRange": [
+            1,
+            13
+          ],
+          "explanation": "Alters `public.job_logs` to add `truck_id`, `truck_name`, and `trailer_id`, five component wear columns (`engine_damage_percent`, `transmission_damage_percent`, `chassis_damage_percent`, `wheels_damage_percent`, `trailer_damage_percent`), `avg_fuel_consumption`, `is_special_transport`, and `job_market` with safe default values.",
+          "tourOrder": 11
+        },
+        {
+          "title": "DLL V2 Telemetry Column Documentation",
+          "lineRange": [
+            15,
+            16
+          ],
+          "explanation": "Adds a PostgreSQL column comment on `public.job_logs.engine_damage_percent` documenting that the metric originates from DLL V2 telemetry capture.",
+          "tourOrder": 11
+        }
+      ]
+    },
+    "supabase/functions/manage-user/index.ts": {
+      "overview": "This Deno Supabase Edge Function provides privileged user administration endpoints for HR and senior staff without exposing the service role key to the desktop client. It validates the caller's Bearer JWT and role membership, executes account mutations (`update_password`, `update_email`, `update_profile`, `delete_user`, `set_roles`), and records every change in `system_logs`.",
+      "sections": [
+        {
+          "title": "CORS Handling and Admin Client Setup",
+          "lineRange": [
+            1,
+            22
+          ],
+          "explanation": "Imports Deno's HTTP `serve` and Supabase JS client, defines permissive CORS headers for preflight `OPTIONS` requests, and instantiates `supabaseAdmin` using `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` with session persistence disabled.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Caller JWT Verification and RBAC Guard",
+          "lineRange": [
+            24,
+            58
+          ],
+          "explanation": "Extracts the `Authorization` Bearer token, resolves the caller via `supabaseAdmin.auth.getUser(token)`, and queries `user_roles` to verify the caller holds `developer`, `superadmin`, `founder`, or `hr`, returning HTTP 401 or 403 otherwise.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Account Credential, Profile, and Deletion Actions",
+          "lineRange": [
+            60,
+            127
+          ],
+          "explanation": "Parses `{ action, userId, data }` from the JSON body and dispatches `update_password` and `update_email` (syncing `profiles.email` as well) via `supabaseAdmin.auth.admin.updateUserById`, `update_profile` for `username`/`avatar_url`/`tmp_id`, and `delete_user` via `auth.admin.deleteUser`.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Role Replacement and Action Validation",
+          "lineRange": [
+            129,
+            167
+          ],
+          "explanation": "Handles `set_roles` by validating `data.roles`, deleting existing rows in `user_roles` for `userId`, and inserting the new role set attributed to `caller.id` via `assigned_by`, while returning HTTP 400 for unrecognized actions.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Audit Logging and Error Boundary",
+          "lineRange": [
+            169,
+            189
+          ],
+          "explanation": "Writes an audit record to `system_logs` with `actor_id`, `action_type` prefixed by `hr_`, `target_user_id`, and payload details before returning `{ success: true }`, or catches errors into a 500 JSON response.",
+          "tourOrder": 11
+        }
+      ]
+    },
+    "supabase/functions/discord-stats-share/index.ts": {
+      "overview": "This Deno Edge Function aggregates live fleet performance and top-driver rankings from Supabase and broadcasts them to a configured Discord webhook. It invokes the `get_fleet_stats` and `get_leaderboard` database RPCs, formats currency and distance metrics into a two-embed Discord payload, and posts the summary over HTTPS.",
+      "sections": [
+        {
+          "title": "CORS Headers and Telemetry Data Interfaces",
+          "lineRange": [
+            1,
+            27
+          ],
+          "explanation": "Sets up Deno HTTP imports, CORS headers, and TypeScript interfaces (`FleetStats` and `LeaderboardEntry`) matching the shapes returned by the Postgres RPC functions.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Environment Validation and Supabase RPC Queries",
+          "lineRange": [
+            29,
+            57
+          ],
+          "explanation": "Handles `OPTIONS` preflight requests, verifies that `DISCORD_WEBHOOK_URL` is configured, initializes a service-role Supabase client, and calls `get_fleet_stats` plus `get_leaderboard` with `limit_count: 5`.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Discord Embed Formatting and Rankings",
+          "lineRange": [
+            61,
+            103
+          ],
+          "explanation": "Formats numeric totals and USD currency strings (`formatNumber`, `formatCurrency`) into six inline KPI fields for the main fleet intelligence embed and constructs a ranked top-5 driver summary with medal emojis in a second gold embed.",
+          "tourOrder": 11
+        },
+        {
+          "title": "Webhook Dispatch and Response Handling",
+          "lineRange": [
+            105,
+            130
+          ],
+          "explanation": "POSTs `discordPayload` as JSON to `discordWebhookUrl`, throws an error with the response status and body if Discord rejects the webhook, and returns either a confirmation message or a 500 error JSON response.",
+          "tourOrder": 11
+        }
+      ]
+    },
+    "package.json": {
+      "overview": "The root manifest defines project metadata (version `1.3.0`), npm build/dev scripts for Vite, Cargo, and Tauri v2, and all frontend runtime and build dependencies. It coordinates React 18, Radix UI primitives, TanStack Query, Supabase, Sentry, Aptabase, and the Tauri v2 JS plugin packages.",
+      "sections": [
+        {
+          "title": "Package Metadata and Build Scripts",
+          "lineRange": [
+            1,
+            20
+          ],
+          "explanation": "Declares ESM module mode (`\"type\": \"module\"`), version `1.3.0`, and scripts coordinating Vite (`dev`, `build`, `preview`), Cargo (`api:dev`, `api:build`, `api:dist`), and combined Tauri desktop packaging (`package:dev`, `package:build`, `package:desktop`).",
+          "tourOrder": 12
+        },
+        {
+          "title": "UI Primitives, Analytics, and Core SDKs",
+          "lineRange": [
+            21,
+            54
+          ],
+          "explanation": "Lists `@aptabase/tauri`, `@hookform/resolvers`, the Radix UI component suite, `@sentry/react`, `@supabase/supabase-js`, `@tanstack/react-query`, and `@tanstack/react-virtual` for forms, cloud state, virtualized tables, and observability.",
+          "tourOrder": 12
+        },
+        {
+          "title": "Tauri Plugins, Visualization, and Validation",
+          "lineRange": [
+            55,
+            93
+          ],
+          "explanation": "Includes `@tauri-apps/api` and native plugins (`plugin-dialog`, `plugin-fs`, `plugin-http`, `plugin-notification`, `plugin-process`, `plugin-shell`, `plugin-sql`, `plugin-updater`) alongside React 18, `react-router-dom`, `recharts`, `mapbox-gl`, `zod`, and `zustand`.",
+          "tourOrder": 12
+        },
+        {
+          "title": "Build Tooling and TypeScript DevDependencies",
+          "lineRange": [
+            94,
+            115
+          ],
+          "explanation": "Configures `@tauri-apps/cli`, `@vitejs/plugin-react-swc`, `@sentry/vite-plugin`, ESLint 9, Tailwind CSS, PostCSS, TypeScript 5.8, and Vite 5.4.",
+          "tourOrder": 12
+        }
+      ]
+    },
+    "vite.config.ts": {
+      "overview": "Vite configures both local web development and the static bundle embedded into the Tauri desktop app. It serves on port 8080, outputs relative `./` asset paths with source maps for Sentry, filters noisy Tauri dynamic-import warnings, and deliberately keeps `VitePWA` disabled inside WebView2.",
+      "sections": [
+        {
+          "title": "Dev Server and Relative Base Path",
+          "lineRange": [
+            1,
+            17
+          ],
+          "explanation": "Loads mode-specific environment variables via `loadEnv`, binds the dev server to `host: \"::\"` on port `8080` to match `tauri.conf.json`, and sets `base: \"./\"` so bundled assets resolve cleanly inside Tauri's custom protocol.",
+          "tourOrder": 12
+        },
+        {
+          "title": "Production Build and Rollup Warning Filter",
+          "lineRange": [
+            18,
+            34
+          ],
+          "explanation": "Outputs to `dist` with `sourcemap: true` for Sentry symbolication, raises `chunkSizeWarningLimit` to `2000` for desktop bundles, and suppresses `DYNAMIC_IMPORT_WARN` messages originating from `@tauri-apps`.",
+          "tourOrder": 12
+        },
+        {
+          "title": "Plugins and Path Aliasing",
+          "lineRange": [
+            35,
+            51
+          ],
+          "explanation": "Registers `@vitejs/plugin-react-swc` and `sentryVitePlugin` (configured via `SENTRY_ORG`, `SENTRY_PROJECT`, and `SENTRY_AUTH_TOKEN`), leaves `VitePWA` disabled to avoid WebView2 service worker interception crashes, and maps `@` to `./src`.",
+          "tourOrder": 12
+        }
+      ]
+    },
+    "src-tauri/tauri.conf.json": {
+      "overview": "This Tauri v2 configuration file governs native desktop packaging, multi-window creation, Content-Security-Policy enforcement, Windows NSIS installer bundling, and automated OTA updates. It defines both the frameless `main` dashboard window and the hidden, transparent, always-on-top `overlay` window alongside the embedded telemetry DLL resources.",
+      "sections": [
+        {
+          "title": "Application Identity and Frontend Build Hooks",
+          "lineRange": [
+            1,
+            11
+          ],
+          "explanation": "Sets `productName` to `MY HUB`, `version` to `1.3.0`, and `identifier` to `com.methvtc.hub`, wiring `beforeDevCommand` (`npm run dev` at `http://localhost:8080`) and `beforeBuildCommand` (`npm run build` into `../dist`).",
+          "tourOrder": 12
+        },
+        {
+          "title": "Main and Overlay Window Definitions",
+          "lineRange": [
+            12,
+            42
+          ],
+          "explanation": "Configures the `main` window (1200x800, frameless with `decorations: false`, `transparent: true`, `devtools: false`) and the `overlay` window targeting `#/overlay-window` (`alwaysOnTop: true`, `skipTaskbar: true`, `maximized: true`, `visible: false` at launch).",
+          "tourOrder": 12
+        },
+        {
+          "title": "Asset Protocol and Content-Security-Policy",
+          "lineRange": [
+            43,
+            52
+          ],
+          "explanation": "Enables the Tauri `assetProtocol` scoped to `$APPLOCALDATA/**` and restricts `connect-src` and `img-src` in the CSP to Tauri IPC (`ipc:`, `http://ipc.localhost`), Supabase, TruckersMP, Discord, Sentry, and Aptabase.",
+          "tourOrder": 12
+        },
+        {
+          "title": "Bundle Resources and Windows NSIS Installer",
+          "lineRange": [
+            53,
+            82
+          ],
+          "explanation": "Packages `resources/*` (including `myhub_telemetry.dll`) and platform icons into all targets, embeds the WebView2 bootstrapper (`embedBootstrapper`), and customizes the Windows NSIS installer with icons and `installer_hooks.nsh`.",
+          "tourOrder": 12
+        },
+        {
+          "title": "OTA Updater Endpoint and Public Key",
+          "lineRange": [
+            83,
+            93
+          ],
+          "explanation": "Activates `plugins.updater` with interactive dialogs (`dialog: true`), embeds the Minisign `pubkey`, and points `endpoints` to the GitHub-hosted `updater.json` manifest.",
+          "tourOrder": 12
+        }
+      ]
+    },
+    "src-tauri/capabilities/default.json": {
+      "overview": "Tauri v2 enforces an explicit Access Control List (ACL) capability file before frontend code can invoke native plugins or window APIs. This `default` capability grants both the `main` and `overlay` windows granular permissions for frameless window control, HTTP fetching, local SQLite storage, recursive app-data filesystem access, OTA checks, and process restarts.",
+      "sections": [
+        {
+          "title": "Capability Scope and Window Targets",
+          "lineRange": [
+            1,
+            8
+          ],
+          "explanation": "References the generated desktop schema and binds the `default` capability set specifically to the `main` and `overlay` windows.",
+          "tourOrder": 12
+        },
+        {
+          "title": "Window, Webview, Updater, and Telemetry Permissions",
+          "lineRange": [
+            9,
+            32
+          ],
+          "explanation": "Authorizes default shell, filesystem, dialog, notification, and log plugins, frameless window controls (`allow-start-dragging`, `allow-set-ignore-cursor-events`, `allow-set-always-on-top`, minimize/maximize/close), `core:webview:allow-create-webview-window`, `updater:allow-check`, and `aptabase:allow-track-event`.",
+          "tourOrder": 12
+        },
+        {
+          "title": "Scoped HTTP Fetch Allowlist",
+          "lineRange": [
+            33,
+            52
+          ],
+          "explanation": "Configures `http:allow-fetch` for `*.supabase.co`, `*.truckersmp.com`, `*.trucklinemp.com`, and fallback `https://**` and `http://**` URLs used by the desktop HTTP adapter and VTC API integrations.",
+          "tourOrder": 12
+        },
+        {
+          "title": "SQLite, Filesystem, and Process Restart Permissions",
+          "lineRange": [
+            53,
+            107
+          ],
+          "explanation": "Grants `sql:*` permissions for the offline job queue database, `$APPLOCALDATA` and wildcard `fs:*` read/write/copy/mkdir permissions (needed for installing the telemetry DLL into simulator folders), `dialog:allow-open`, and `process:allow-restart` after updates.",
+          "tourOrder": 12
+        }
+      ]
+    },
+    "updater.json": {
+      "overview": "This static JSON manifest is fetched by Tauri's updater plugin from GitHub to advertise signed OTA releases of MY HUB. It declares the latest release version (`1.3.0`) alongside the cryptographic Minisign signature and download URL for the Windows x86_64 NSIS installer.",
+      "sections": [
+        {
+          "title": "Release Version and Publication Metadata",
+          "lineRange": [
+            1,
+            4
+          ],
+          "explanation": "Specifies the target `version` (`1.3.0`), release `notes` (`MY HUB v1.3.0`), and ISO-8601 `pub_date` compared against the installed desktop binary version.",
+          "tourOrder": 12
+        },
+        {
+          "title": "Signed Windows x86_64 Installer Target",
+          "lineRange": [
+            5,
+            11
+          ],
+          "explanation": "Provides the `windows-x86_64` entry containing the base64-encoded Minisign `signature` verified against `tauri.conf.json`'s `pubkey` and the direct GitHub Releases download `url` for `MY.HUB_1.3.0_x64-setup.exe`.",
+          "tourOrder": 12
+        }
+      ]
+    },
+    "src/components/NavLink.tsx": {
+      "overview": "Compatibility wrapper around React Router's NavLink that adds support for separate activeClassName and pendingClassName props merged via cn.",
+      "sections": []
+    },
+    "src/components/ui/accordion.tsx": {
+      "overview": "Styled Radix UI accordion primitives providing collapsible Accordion, AccordionItem, AccordionTrigger, and AccordionContent components with chevron rotation and height animations.",
+      "sections": []
+    },
+    "src/components/ui/alert-dialog.tsx": {
+      "overview": "Modal confirmation dialog built on Radix UI AlertDialog primitives, exporting overlay, content, header, footer, title, description, and action/cancel button components.",
+      "sections": []
+    },
+    "src/components/ui/alert.tsx": {
+      "overview": "Inline callout banner component using class-variance-authority for default and destructive alert variants alongside AlertTitle and AlertDescription subcomponents.",
+      "sections": []
+    },
+    "src/components/ui/avatar.tsx": {
+      "overview": "Circular user avatar component wrapping Radix UI Avatar primitives with image display and fallback initials/placeholder rendering.",
+      "sections": []
+    },
+    "src/components/ui/breadcrumb.tsx": {
+      "overview": "Accessible breadcrumb navigation primitives including list, item, link (with Slot composition), current page indicator, chevron separator, and ellipsis overflow indicator.",
+      "sections": []
+    },
+    "src/components/ui/button.tsx": {
+      "overview": "Core reusable Button component and buttonVariants CVA styling helper supporting six visual variants, four sizes, and polymorphic Slot composition via asChild.",
+      "sections": []
+    },
+    "src/components/ui/calendar.tsx": {
+      "overview": "Date picker calendar wrapper around react-day-picker styled with Tailwind classes, buttonVariants navigation controls, and Lucide chevron icons.",
+      "sections": []
+    },
+    "src/components/ui/card.tsx": {
+      "overview": "Composable surface container primitives (Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter) for structured panel layouts.",
+      "sections": []
+    },
+    "src/components/ui/carousel.tsx": {
+      "overview": "Embla-powered Carousel component suite providing React context state, horizontal/vertical orientation, keyboard arrow navigation, and previous/next control buttons.",
+      "sections": []
+    },
+    "src/components/ui/chart.tsx": {
+      "overview": "Recharts wrapper system providing ChartContainer with responsive sizing, dynamic CSS theme variable injection, and customizable ChartTooltipContent and ChartLegendContent components.",
+      "sections": []
+    },
+    "src/components/ui/checkbox.tsx": {
+      "overview": "Accessible Checkbox input built on Radix UI Checkbox primitive with primary check indicator styling and focus ring support.",
+      "sections": []
+    },
+    "src/components/ui/context-menu.tsx": {
+      "overview": "Right-click ContextMenu component suite wrapping Radix UI ContextMenu primitives with items, checkbox/radio options, submenus, labels, separators, and keyboard shortcut hints.",
+      "sections": []
+    },
+    "src/components/ui/drawer.tsx": {
+      "overview": "Bottom sheet slide-up Drawer built on Vaul primitives with backdrop overlay, drag handle, header, footer, title, and description components.",
+      "sections": []
+    },
+    "src/components/ui/dropdown-menu.tsx": {
+      "overview": "DropdownMenu component collection wrapping Radix UI DropdownMenu primitives for triggerable action menus, nested submenus, and checkable or radio menu items.",
+      "sections": []
+    },
+    "src/components/ui/hover-card.tsx": {
+      "overview": "Floating preview card triggered on hover, wrapping Radix UI HoverCard primitives with popover transitions.",
+      "sections": []
+    },
+    "src/components/ui/input-otp.tsx": {
+      "overview": "Segmented one-time password input built on input-otp with grouped digit slots, active focus ring, animated caret, and dot separator.",
+      "sections": []
+    },
+    "src/components/ui/menubar.tsx": {
+      "overview": "Desktop-style horizontal application Menubar built on Radix UI Menubar primitives with multi-menu triggers, submenus, radio/checkbox items, and shortcuts.",
+      "sections": []
+    },
+    "src/components/ui/navigation-menu.tsx": {
+      "overview": "Rich horizontal NavigationMenu built on Radix UI NavigationMenu primitives with animated dropdown viewports, trigger styles, and active indicators.",
+      "sections": []
+    },
+    "src/components/ui/pagination.tsx": {
+      "overview": "Accessible pagination bar primitives providing numbered page links styled with buttonVariants alongside previous, next, and ellipsis controls.",
+      "sections": []
+    },
+    "src/components/ui/popover.tsx": {
+      "overview": "Floating Popover component built on Radix UI Popover primitives with portal rendering and entrance/exit animations.",
+      "sections": []
+    },
+    "src/components/ui/resizable.tsx": {
+      "overview": "Split-pane layout primitives wrapping react-resizable-panels for horizontal or vertical ResizablePanelGroup containers and optional grip handles.",
+      "sections": []
+    },
+    "src/components/ui/scroll-area.tsx": {
+      "overview": "Custom-styled scrollable container and scrollbar primitives wrapping Radix UI ScrollArea.",
+      "sections": []
+    },
+    "src/components/ui/separator.tsx": {
+      "overview": "Horizontal or vertical visual divider primitive built on Radix UI Separator.",
+      "sections": []
+    },
+    "src/components/ui/sheet.tsx": {
+      "overview": "Slide-over drawer Sheet built on Radix UI Dialog primitives supporting top, bottom, left, and right side variants via CVA.",
+      "sections": []
+    },
+    "src/components/ui/sidebar.tsx": {
+      "overview": "Comprehensive collapsible application sidebar system with cookie-persisted state, Ctrl/Cmd+B keyboard shortcut, mobile Sheet fallback, tooltipped icon mode, and hierarchical menu/group primitives.",
+      "sections": []
+    },
+    "src/components/ui/table.tsx": {
+      "overview": "Semantic HTML table styling primitives (Table, TableHeader, TableBody, TableFooter, TableRow, TableHead, TableCell, TableCaption) with overflow scrolling.",
+      "sections": []
+    },
+    "src/components/ui/toggle-group.tsx": {
+      "overview": "Grouped toggle button set built on Radix UI ToggleGroup primitives sharing variant and size props via React context and toggleVariants.",
+      "sections": []
+    },
+    "src/components/ui/toggle.tsx": {
+      "overview": "Two-state pressable Toggle button wrapping Radix UI Toggle with CVA default/outline variants and size presets.",
+      "sections": []
+    },
+    "src/components/ui/tooltip.tsx": {
+      "overview": "Accessible hover/focus Tooltip primitives wrapping Radix UI Tooltip with animated popover content.",
+      "sections": []
+    },
+    "src/components/ui/virtualized-list.tsx": {
+      "overview": "Generic virtualized list component powered by @tanstack/react-virtual and a memoized VirtualRow wrapper to render large datasets without memory bloat.",
+      "sections": []
+    },
+    "src/hooks/use-mobile.tsx": {
+      "overview": "Responsive viewport hook that tracks whether the browser width is below the 768px mobile breakpoint via matchMedia.",
+      "sections": []
+    },
+    "src/lib/utils.ts": {
+      "overview": "Core Tailwind CSS class name utility module combining clsx conditional class composition with tailwind-merge conflict resolution.",
+      "sections": []
+    },
+    "src/components/developer/PlayerStats.tsx": {
+      "overview": "Developer-panel component that aggregates driver delivery telemetry and profiles from Supabase into searchable player statistics cards with expandable recent job histories.",
+      "sections": []
+    },
+    "src/components/events/FeaturedEventsCarousel.tsx": {
+      "overview": "Dashboard carousel component displaying up to three upcoming non-cancelled VTC, TruckersMP, and TrucklineMP convoy events with auto-rotation and navigation controls.",
+      "sections": []
+    },
+    "src/components/ui/skeleton.tsx": {
+      "overview": "Minimal shadcn-style Skeleton placeholder component applying pulse animation and muted surface styling for loading states.",
+      "sections": []
+    },
+    "src/config/vtc.ts": {
+      "overview": "Centralized environment-backed default configuration constants for TruckersMP VTC ID, TrucklineMP VTC ID, API base URL, and optional bearer API key.",
+      "sections": []
+    },
+    "src/hooks/useChartAnimations.ts": {
+      "overview": "React hook and localStorage helpers managing user preference for Recharts chart animations across tabs and components via custom DOM and storage events.",
+      "sections": []
+    },
+    "src/hooks/useEventReminders.tsx": {
+      "overview": "Hook managing persistent local event reminders, browser and Tauri native notifications at countdown thresholds, and automatic checks for joined Supabase VTC events.",
+      "sections": []
+    },
+    "src/hooks/useFleetStats.tsx": {
+      "overview": "Analytics hook module providing fleet-wide delivery aggregations, cargo categorization and deterministic coloring, route leaderboards, personal driver metrics, and 7-day trend series.",
+      "sections": []
+    },
+    "src/hooks/useVtcConfig.ts": {
+      "overview": "React Query hook that loads, caches, and updates runtime TruckersMP and TrucklineMP VTC platform settings stored in Supabase app_settings.",
+      "sections": []
+    },
+    "src/integrations/supabase/types.ts": {
+      "overview": "Auto-generated TypeScript Database schema definitions and enum Constants covering all Supabase tables, RPC functions, and views.",
+      "sections": []
+    },
+    "src/pages/Calendar.tsx": {
+      "overview": "Monthly convoy calendar page rendering combined VTC, TruckersMP, and TrucklineMP events with day filtering, event detail modal, reminder toggles, and .ics calendar export.",
+      "sections": []
+    },
+    "src/pages/DebugTelemetry.tsx": {
+      "overview": "Diagnostic page that polls the Rust backend get_telemetry_data command every 500ms and displays the raw parsed JSON telemetry stream.",
+      "sections": []
+    },
+    "src/pages/DeveloperPanel.tsx": {
+      "overview": "Developer administration console for monitoring Supabase/auth/API health, configuring VTC platform integrations, publishing app version updates, purging logs, and testing telemetry/notifications.",
+      "sections": []
+    },
+    "src/pages/UserManagement.tsx": {
+      "overview": "Staff and admin user management page for approving or rejecting pending registrations, editing user profiles/passwords/roles via edge functions, syncing TMP/TLMP avatars, and deleting accounts.",
+      "sections": []
+    },
+    "src/types/events.ts": {
+      "overview": "Shared TypeScript domain types for unified multi-platform events (UnifiedEvent), multiplayer servers (UnifiedServer), and VTC platform configuration (VtcPlatformConfig).",
+      "sections": []
+    },
+    "src/components/telemetry/TelemetryPanel.tsx": {
+      "overview": "Live ETS2/ATS truck telemetry dashboard rendering speed, fuel, RPM, gear, temperatures, component damage, active job progress, trailer wear, lights, and input states. Includes Tauri plugin installation triggering and a raw telemetry JSON inspector.",
+      "sections": []
+    },
+    "src/components/ui/progress.tsx": {
+      "overview": "Reusable shadcn/ui Progress bar component wrapping Radix UI Progress primitives with Tailwind styling. Translates the indicator horizontally according to the percentage value prop.",
+      "sections": []
+    },
+    "src/components/ui/sonner.tsx": {
+      "overview": "Wrapper around the Sonner toast library synchronized with next-themes and themed with Tailwind design tokens. Exports the configured Toaster container and toast helper.",
+      "sections": []
+    },
+    "src/components/ui/toast.tsx": {
+      "overview": "Radix UI Toast primitive wrappers styled with class-variance-authority for default and destructive notification variants. Exports ToastProvider, ToastViewport, Toast, ToastTitle, ToastDescription, ToastClose, and ToastAction.",
+      "sections": []
+    },
+    "src/components/ui/toaster.tsx": {
+      "overview": "Toast container component that subscribes to the useToast hook and renders active toast notifications inside ToastProvider and ToastViewport.",
+      "sections": []
+    },
+    "src/components/ui/use-toast.ts": {
+      "overview": "Barrel re-export exposing useToast and toast from the hooks module for shadcn/ui component path compatibility.",
+      "sections": []
+    },
+    "src/hooks/use-toast.ts": {
+      "overview": "In-memory toast notification state store and React hook with reducer-driven add, update, dismiss, and delayed removal queue management.",
+      "sections": []
+    },
+    "src/hooks/useBrightness.tsx": {
+      "overview": "React hook managing UI brightness between 0.7 and 1.3 via the --brightness CSS custom property with localStorage persistence and step adjustment callbacks.",
+      "sections": []
+    },
+    "src/hooks/usePresence.ts": {
+      "overview": "Realtime presence hook subscribing to the Supabase online-users-db channel to track active users and update profiles.is_online and last_seen timestamps on connect and leave events.",
+      "sections": []
+    },
+    "src/lib/aptabase.ts": {
+      "overview": "Lightweight analytics wrapper invoking the Tauri Aptabase plugin track_event command with silent failure fallback so telemetry tracking never interrupts application execution.",
+      "sections": []
+    },
+    "src/pages/NotFound.tsx": {
+      "overview": "Fallback 404 page that logs unmatched route paths to the console and displays a link back to the home route.",
+      "sections": []
+    },
+    "src/components/overlay/widgets/ConditionWidget.tsx": {
+      "overview": "Compact HUD widget displaying truck wear percentage and cargo or passenger satisfaction damage. Highlights critical wear or cargo damage states with warning styling.",
+      "sections": []
+    },
+    "src/components/overlay/widgets/FuelWidget.tsx": {
+      "overview": "HUD bar widget showing remaining fuel percentage, estimated driving range in metric or imperial units, and AdBlue tank level. Pulses an alert state when fuel drops to 15% or below.",
+      "sections": []
+    },
+    "src/components/overlay/widgets/IndicatorsWidget.tsx": {
+      "overview": "HUD bar widget rendering live truck indicator states including left/right turn blinkers, parking brake, low/high beam headlights, and warning beacon.",
+      "sections": []
+    },
+    "src/components/overlay/widgets/NavigationWidget.tsx": {
+      "overview": "Contextual road-alert HUD bar that surfaces high-priority warnings for speeding, imminent destination arrival within 5 km/mi, or driver fatigue within 30 minutes of rest.",
+      "sections": []
+    },
+    "src/components/overlay/widgets/NotificationsWidget.tsx": {
+      "overview": "Ephemeral road-feed HUD bar that detects deltas in game telemetry events—tolls, traffic fines, refuels, and job completions or cancellations—and displays timed 2-second toast alerts.",
+      "sections": []
+    },
+    "src/components/overlay/widgets/SessionWidget.tsx": {
+      "overview": "HUD bar widget displaying a 24-hour local clock alongside the active multiplayer launcher (TruckersMP or TrucklineMP) polled from the Tauri backend.",
+      "sections": []
+    },
+    "src/components/ui/LiquidRadio.tsx": {
+      "overview": "Animated segmented radio control for toggling between metric (km/h) and imperial (mph) measurement units using accessible unique input IDs.",
+      "sections": []
+    },
+    "src/components/ui/UiverseSwitch.tsx": {
+      "overview": "Styled boolean toggle switch component supporting small and medium sizes and disabled state styling.",
+      "sections": []
+    },
+    "src/components/ui/slider.tsx": {
+      "overview": "Reusable Radix UI Slider primitive wrapper styled with Tailwind CSS utility classes and class-name merging.",
+      "sections": []
+    },
+    "src/components/ui/switch.tsx": {
+      "overview": "Reusable Radix UI Switch primitive wrapper styled with Tailwind CSS transitions and accessible focus rings.",
+      "sections": []
+    },
+    "src/components/developer/UpdateAnnouncementModal.tsx": {
+      "overview": "Displays a modal dialog showing Markdown release notes when the Tauri desktop app matches the latest version in Supabase app_settings. Tracks dismissal and a 48-hour auto-expiration window in localStorage.",
+      "sections": []
+    },
+    "src/components/route-planner/ConvoyRoutePlanner.tsx": {
+      "overview": "Provides an interactive convoy route planning interface with dynamic waypoint management, TruckersMP map URL generation, and optional Mapbox geocoding, directions, and map preview rendering.",
+      "sections": []
+    },
+    "src/components/ui/MarkdownEditor.tsx": {
+      "overview": "Rich Markdown textarea editor component with a formatting toolbar (bold, italic, underline, strike, heading, list, quote, code), keyboard shortcuts, and a Write/Preview tab switcher backed by MarkdownView.",
+      "sections": []
+    },
+    "src/components/ui/MarkdownView.tsx": {
+      "overview": "Renders GitHub-flavored Markdown content with dark-mode prose styling and a custom remarkUnderline plugin supporting <u>, <ins>, and ++text++ underline syntax.",
+      "sections": []
+    },
+    "src/components/ui/badge.tsx": {
+      "overview": "Defines the shadcn/ui Badge component and CVA badgeVariants supporting default, secondary, destructive, and outline pill styles.",
+      "sections": []
+    },
+    "src/components/ui/command.tsx": {
+      "overview": "Wraps cmdk and Radix Dialog primitives to provide composable command palette UI components including Command, CommandDialog, CommandInput, CommandList, CommandGroup, CommandItem, and CommandShortcut.",
+      "sections": []
+    },
+    "src/components/ui/dialog.tsx": {
+      "overview": "Provides styled Radix UI Dialog primitives including Dialog, DialogOverlay, DialogContent, DialogHeader, DialogFooter, DialogTitle, and DialogDescription.",
+      "sections": []
+    },
+    "src/components/ui/form.tsx": {
+      "overview": "Integrates react-hook-form with Radix Label and Slot to supply accessible form field primitives: Form, FormField, FormItem, FormLabel, FormControl, FormDescription, FormMessage, and useFormField.",
+      "sections": []
+    },
+    "src/components/ui/input.tsx": {
+      "overview": "Forwarded-ref shadcn/ui Input primitive wrapping the native HTML input element with Tailwind focus, ring, and disabled styles.",
+      "sections": []
+    },
+    "src/components/ui/label.tsx": {
+      "overview": "Forwarded-ref shadcn/ui Label primitive built on @radix-ui/react-label with CVA typography and peer-disabled styles.",
+      "sections": []
+    },
+    "src/components/ui/select.tsx": {
+      "overview": "Exports styled Radix UI Select dropdown primitives including Select, SelectTrigger, SelectContent, SelectItem, SelectValue, SelectGroup, SelectLabel, and scroll buttons.",
+      "sections": []
+    },
+    "src/components/ui/tabs.tsx": {
+      "overview": "Exports styled Radix UI Tabs primitives (Tabs, TabsList, TabsTrigger, TabsContent) for accessible tabbed navigation.",
+      "sections": []
+    },
+    "src/components/ui/textarea.tsx": {
+      "overview": "Forwarded-ref shadcn/ui Textarea primitive applying consistent border, ring, and disabled Tailwind styles to native textarea elements.",
+      "sections": []
+    },
+    "src/pages/Announcements.tsx": {
+      "overview": "Management-restricted page for creating, editing, toggling active status, and deleting VTC announcements stored in Supabase with Markdown authoring and audit logging.",
+      "sections": []
+    },
+    "src/pages/SystemLogs.tsx": {
+      "overview": "Terminal-styled audit log viewer querying Supabase system_logs and profiles with role-scoped tabs (Global, User & HR, Admin, Technical), search/level/action filters, and expandable detail rows.",
+      "sections": []
+    },
+    "src/components/transitions/PageTransition.tsx": {
+      "overview": "GPU-accelerated transition and animation wrapper components using CSS opacity and transform classes for smooth route switches, button press feedback, and staggered child reveals.",
+      "sections": []
+    },
+    "src/components/ui/radio-group.tsx": {
+      "overview": "Accessible Radix UI radio group primitive wrappers styled with Tailwind CSS for single-choice selection controls.",
+      "sections": []
+    },
+    "src/hooks/useAutoUpdater.tsx": {
+      "overview": "React hook integrating Tauri updater and process plugins to check for desktop releases, stream download progress toasts, relaunch after installation, and announce newly installed versions.",
+      "sections": []
+    },
+    "src/hooks/useBroadcastListener.tsx": {
+      "overview": "Global React hook subscribing to Supabase Realtime broadcast alerts and surfacing incoming staff announcements via both native desktop notifications and interactive in-app toasts.",
+      "sections": []
+    },
+    "src/hooks/usePushNotifications.tsx": {
+      "overview": "React hook polling the authenticated user’s upcoming VTC events every 60 seconds and triggering multi-channel reminders at 30, 15, 5, and 1 minute thresholds.",
+      "sections": []
+    },
+    "src/lib/avatarStorage.ts": {
+      "overview": "Per-device localStorage avatar manager and image optimizer allowing users to upload, resize, and switch between locally cached profile photos and TruckersMP/TrucklineMP network avatars.",
+      "sections": []
+    },
+    "src/pages/Settings.tsx": {
+      "overview": "User settings page managing local and TruckersMP/TrucklineMP profile avatars, notification and desktop overlay preferences, telemetry DLL installation, software updates, display brightness, and chart animation toggles.",
+      "sections": []
+    },
+    "src/stores/appStore.ts": {
+      "overview": "Central Zustand state management module defining lightweight global stores for persisted UI preferences, live truck telemetry, event reminder tracking, performance metrics, and online user presence.",
+      "sections": []
+    },
+    "supabase/migrations/20260107143438_18840ac2-601a-4f4f-9834-44b1abfacb46.sql": {
+      "overview": "Security hardening migration redefining handle_new_user and update_updated_at_column trigger functions as SECURITY DEFINER with an empty search_path.",
+      "sections": []
+    },
+    "supabase/migrations/20260107150303_3c425d63-3ca9-4a23-ac9b-07f05589da15.sql": {
+      "overview": "Audit log retention and access migration enabling pg_cron to purge system_logs older than two days hourly and restricting system_logs SELECT/INSERT RLS policies to developer, founder, and management roles.",
+      "sections": []
+    },
+    "supabase/migrations/20260108085903_08282bfc-a3c6-4658-bce7-a4b2e054cd59.sql": {
+      "overview": "Creates the announcements table with priority levels, active index, and management/approved-user RLS policies, and updates the user_roles policy to add an explicit WITH CHECK clause for HR and leadership.",
+      "sections": []
+    },
+    "supabase/migrations/20260109043531_dde8a7b6-4a57-4333-99ef-a2ea7c106826.sql": {
+      "overview": "Creates the vtc_events and event_participants tables for internal convoy/event scheduling and RSVPs, along with approved-user/staff RLS policies and an updated_at trigger.",
+      "sections": []
+    },
+    "supabase/migrations/20260315000000_add_telemetry_fields.sql": {
+      "overview": "Adds job_id, planned_distance_km, and status columns to job_logs, along with a unique (user_id, job_id) constraint and index for idempotent telemetry upserts.",
+      "sections": []
+    },
+    "supabase/migrations/20260428000000_add_reconnect_flags.sql": {
+      "overview": "Adds had_reconnect, reconnect_count, and used_ferry columns to job_logs to track telemetry session reconnects and ferry crossings during deliveries.",
+      "sections": []
+    },
+    ".env.example": {
+      "overview": "Environment variable template defining required keys for Supabase, Sentry error tracking, Aptabase analytics, and TruckersMP/TruckLineMP VTC integrations. Serves as the baseline configuration guide for local and production deployments.",
+      "sections": []
+    },
+    "MIGRATION_GUIDE.md": {
+      "overview": "Step-by-step release and repository migration guide for transitioning auto-updates from the legacy Aura-Hub repository to Meth-Hub. Covers creating a redirect updater manifest, bumping versions, signing NSIS executables with Tauri, and publishing GitHub releases.",
+      "sections": []
+    },
+    "RESTORE_INSTRUCTIONS.md": {
+      "overview": "Setup and recovery guide for restoring METH VTC Hub from source or backup archives. Specifies Node.js, Rust, and C++ build prerequisites, restoring git-ignored .env and updater signing keys, and running web or Tauri release builds.",
+      "sections": []
+    },
+    "TAURI_SETUP_GUIDE.md": {
+      "overview": "Comprehensive cross-platform guide explaining how to configure and package the React hub as a native Tauri desktop application. Documents Tauri allowlists, CSP, frontend window/notification/filesystem wrappers, always-on-top overlay integration, and platform installers.",
+      "sections": []
+    },
+    "components.json": {
+      "overview": "shadcn/ui CLI configuration specifying default styling, non-RSC TypeScript mode, Tailwind CSS paths with CSS variables, and path aliases (@/components, @/lib/utils, @/hooks).",
+      "sections": []
+    },
+    "tsconfig.app.json": {
+      "overview": "TypeScript configuration targeting ES2020 and DOM APIs for the React frontend under src/. Enables Vite bundler module resolution, React JSX transform, relaxed type-checking rules, and the @/* path alias.",
+      "sections": []
+    },
+    "tsconfig.json": {
+      "overview": "Root TypeScript solution configuration referencing tsconfig.app.json and tsconfig.node.json. Defines shared compiler options including the @/* path mapping to ./src/* and relaxed strictness flags.",
+      "sections": []
+    },
+    "tsconfig.node.json": {
+      "overview": "Strict TypeScript configuration targeting ES2022/ES2023 specifically for Node-side build tooling, covering vite.config.ts with bundler module resolution.",
+      "sections": []
+    },
+    "system-docs/AGENTS.md": {
+      "overview": "Operating guide for AI coding agents working in the MY HUB repository, detailing workspace layout, dual-runtime Web/Tauri v2 invariants, compile-time Rust env vars, Windows shared-memory struct constraints, capability/CSP rules, uncommitted WIP boundaries, and PowerShell verification commands.",
+      "sections": []
+    },
+    "system-docs/API.md": {
+      "overview": "Catalog of MY HUB internal and external interfaces, covering the 11 Tauri IPC commands, cross-window overlay events, 6 Supabase Edge Functions, PostgreSQL RPCs, Realtime presence/broadcast channels, and client-side TruckersMP, TrucklineMP, Discord, Mapbox, and GitHub REST endpoints.",
+      "sections": []
+    },
+    "system-docs/AUTH.md": {
+      "overview": "Authentication, authorization, and security specification detailing PKCE session persistence via tauriStorage, pending-approval onboarding, the 8-role RBAC matrix across frontend and RLS, and critical security gaps such as unauthenticated password resets and is_staff() role drift.",
+      "sections": []
+    },
+    "system-docs/DATABASE.md": {
+      "overview": "Database architecture reference documenting all 8 Supabase PostgreSQL migrations, 2 enums, 8 RLS-enabled tables, security-definer/trigger/RPC functions, hourly pg_cron cleanup, TypeScript schema drift warnings, and the local SQLite job_logs_queue table.",
+      "sections": []
+    },
+    "system-docs/DEBUGGING.md": {
+      "overview": "Troubleshooting and observability runbook covering runtime WebView DevTools, tauri-plugin-log outputs, shared-memory v6/v7 diagnostics via the probe binary, SQLite offline sync failures, Borderless Windowed overlay issues, and Windows build/session pitfalls.",
+      "sections": []
+    },
+    "system-docs/DESIGN.md": {
+      "overview": "Design system and UI/UX specification defining MY HUB's dark neon-green HSL palette, glassmorphism utility classes, Inter typography, frameless custom Titlebar and AppLayout shell, compact HUD overlay pill styling, and unconfigured Tailwind class debt.",
+      "sections": []
+    },
+    "system-docs/FEATURES.md": {
+      "overview": "Complete feature inventory mapping every route and module in MY HUB v1.2.0—from automated 186-channel telemetry and Coaches DLC bus tracking to the 8-widget HUD overlay, fleet analytics, multi-source events, Discord RPC, and unrouted or planned capabilities.",
+      "sections": []
+    },
+    "system-docs/INTEGRATIONS.md": {
+      "overview": "Integration guide detailing external and native subsystems: the C++ SCS telemetry DLL and bus_offsets.ini, Discord Rich Presence and retryable webhooks, TruckersMP and TrucklineMP APIs with runtime VTC config, Supabase Realtime, Sentry, Aptabase, GitHub auto-updater, and NSIS installer hooks.",
+      "sections": []
+    },
+    "system-docs/MCP.md": {
+      "overview": "Status report and operational guidelines for Model Context Protocol (MCP) usage, noting no repo-local MCP configs currently exist, documenting direct SDK/IPC connections, and defining security guardrails for optional Supabase, GitHub, and Context7 MCP servers.",
+      "sections": []
+    },
+    "system-docs/PLAN.md": {
+      "overview": "Four-phase engineering roadmap prioritizing stabilization of uncommitted HUD overlay and TrucklineMP work, remediation of critical reset-password and RBAC/schema drift issues, introduction of Vitest and Cargo automated tests, and delivery of Coaches Route Helper and Live Fleet Map Radar.",
+      "sections": []
+    },
+    "system-docs/PRD.md": {
+      "overview": "Product Requirements Document for MY HUB v1.2.0 defining product vision, the 8-role user persona hierarchy, functional requirements across onboarding, telemetry, manual logging, HUD overlay, events, and operations, plus non-functional targets and out-of-release initiatives.",
+      "sections": []
+    },
+    "system-docs/README.md": {
+      "overview": "Central index and navigation hub for the 16-document MY HUB system-docs knowledge base, summarizing each architectural, database, API, security, setup, and planning guide alongside references to root docs and migration guides.",
+      "sections": []
+    },
+    "system-docs/SETUP.md": {
+      "overview": "Developer setup and release guide covering Windows, Node, and Rust prerequisites, .env variables (including compile-time VITE_APTABASE_APP_KEY), web vs. Tauri dev workflows, simulator telemetry DLL installation, signed NSIS auto-updater builds, and Supabase deployment.",
+      "sections": []
+    },
+    "system-docs/TESTING.md": {
+      "overview": "Quality assurance assessment and test strategy noting the absence of automated tests in MY HUB, documenting current ESLint, Vite build, and Cargo check commands, and specifying target Vitest, Cargo unit tests, RLS verification, and manual simulator QA checklists.",
+      "sections": []
+    },
+    "system-docs/memory.md": {
+      "overview": "Institutional project memory capturing the Aura VTC Hub to MY HUB (METH VTC Hub) rebrand history, preserved legacy identifiers (Local\\AuraHubTelemetry, meth_logs.db, aura-broadcasts), core architectural decisions, and known schema, RBAC, and dependency drift.",
+      "sections": []
+    },
+    "system-docs/tasks.md": {
+      "overview": "Engineering progress tracker cataloging completed v1.0-v1.2 milestones, uncommitted in-progress features (HUD overlay, TrucklineMP, runtime VTC config, Markdown announcements), and prioritized security, schema-drift, testing, and roadmap backlog items.",
+      "sections": []
+    },
+    ".ua/config.json": {
+      "overview": "Understand-Anything workspace configuration storing the preferred output language ('en') for knowledge graph generation.",
+      "sections": []
+    },
+    "bun.lockb": {
+      "overview": "Binary Bun lockfile pinning exact resolved versions and integrity metadata for frontend JavaScript and TypeScript dependencies.",
+      "sections": []
+    },
+    "eslint.config.js": {
+      "overview": "Flat ESLint configuration for TypeScript and React files combining recommended JS/TS rules with react-hooks and react-refresh plugins while disabling no-unused-vars.",
+      "sections": []
+    },
+    "postcss.config.js": {
+      "overview": "PostCSS pipeline configuration enabling Tailwind CSS utility generation and Autoprefixer vendor prefixing for frontend stylesheets.",
+      "sections": []
+    },
+    "public/robots.txt": {
+      "overview": "Web crawler directive file permitting full indexing across all routes for Googlebot, Bingbot, Twitterbot, facebookexternalhit, and wildcard user agents.",
+      "sections": []
+    },
+    "src-tauri/Cargo.toml": {
+      "overview": "Rust crate manifest for the Tauri v2 backend defining the app_lib library, default app binary, telemetry probe binary, build-time dotenvy/tauri-build dependencies, and runtime crates including Tauri plugins, scs-sdk-telemetry, Windows Win32 bindings, Discord RPC, SQLite, and Tokio.",
+      "sections": []
+    },
+    "src-tauri/build.rs": {
+      "overview": "Cargo build script that loads variables from the repository root .env file into rustc-env compile-time environment variables and triggers Tauri resource/manifest code generation.",
+      "sections": []
+    },
+    "src-tauri/icons/android/mipmap-anydpi-v26/ic_launcher.xml": {
+      "overview": "Android adaptive launcher icon resource linking the mipmap foreground graphic with the ic_launcher_background color resource.",
+      "sections": []
+    },
+    "src-tauri/icons/android/values/ic_launcher_background.xml": {
+      "overview": "Android XML color resource defining a white (#fff) background color for the adaptive launcher icon.",
+      "sections": []
+    },
+    "src-tauri/icons/icon.bmp": {
+      "overview": "Bitmap application icon asset bundled for the Windows NSIS installer header and sidebar artwork.",
+      "sections": []
+    },
+    "src-tauri/icons/icon.icns": {
+      "overview": "Apple ICNS icon bundle packaged for Tauri application bundle configuration.",
+      "sections": []
+    },
+    "src-tauri/installer_hooks.nsh": {
+      "overview": "Windows NSIS installer hook script defining pre-install cleanup of legacy METH VTC Hub and Aura VTC Hub installations/shortcuts and post-install shortcut creation plus AppUserModelId registry registration for Windows toast notifications.",
+      "sections": []
+    },
+    "src-tauri/resources/bus_offsets.ini": {
+      "overview": "INI offset template bundled alongside the telemetry DLL specifying pointer-chain keys for Coaches DLC bus job state, stop names, passenger counts, schedules, and satisfaction metrics.",
+      "sections": []
+    },
+    "src-tauri/resources/myhub_telemetry.dll": {
+      "overview": "Native C++ Windows SCS Telemetry SDK plugin DLL bundled in Tauri resources and copied to the ETS2 win_x64/plugins folder to publish game and bus telemetry into shared memory.",
+      "sections": []
+    },
+    "src-tauri/src/bin/probe.rs": {
+      "overview": "Standalone CLI diagnostic binary using scs_sdk_telemetry::shared_memory::SharedMemory to poll and print live ETS2/ATS truck, lights, damage, job, trailer, and JSON telemetry snapshots to stdout.",
+      "sections": []
+    },
+    "src/App.css": {
+      "overview": "Legacy Vite starter stylesheet containing default #root centering, logo hover/spin animations, and .card/.read-the-docs template classes.",
+      "sections": []
+    },
+    "src/components/ui/LiquidRadio.css": {
+      "overview": "Custom CSS styling for the LiquidRadio two-option segmented toggle featuring a dark pill container and cubic-bezier sliding thumb animated for metric/imperial radio inputs.",
+      "sections": []
+    },
+    "src/components/ui/UiverseSwitch.css": {
+      "overview": "Custom CSS styling for the UiverseSwitch toggle control providing hidden checkbox semantics, rounded pill track, green checked state, and smooth thumb translation.",
+      "sections": []
+    },
+    "src/components/ui/aspect-ratio.tsx": {
+      "overview": "shadcn/ui wrapper re-exporting Radix UI's AspectRatioPrimitive.Root component as AspectRatio.",
+      "sections": []
+    },
+    "src/components/ui/collapsible.tsx": {
+      "overview": "shadcn/ui wrapper re-exporting Radix UI's Collapsible, CollapsibleTrigger, and CollapsibleContent primitives.",
+      "sections": []
+    },
+    "src/pages/Index.tsx": {
+      "overview": "Placeholder fallback landing page component rendering a centered welcome heading inside a full-height background container.",
+      "sections": []
+    },
+    "src/vite-env.d.ts": {
+      "overview": "TypeScript ambient module declarations extending Vite's ImportMetaEnv interface with typed VITE_* environment variables for Supabase, TruckersMP, TrucklineMP, Discord webhooks, Sentry, and Aptabase.",
+      "sections": []
+    },
+    "supabase/config.toml": {
+      "overview": "Supabase CLI project configuration binding the workspace to project ID kmaiqezwmmpmprpektvc and disabling gateway JWT verification for the reset-password, tmp-player, tmp-events, and manage-user Edge Functions.",
+      "sections": []
+    },
+    "supabase/functions/reset-password/index.ts": {
+      "overview": "Supabase Deno Edge Function handling password reset payloads by validating minimum password length, looking up users case-insensitively by email through the service-role admin API, and updating passwords without disclosing account existence.",
+      "sections": []
+    },
+    "supabase/functions/tmp-events/index.ts": {
+      "overview": "Commented-out legacy TruckersMP VTC events proxy Edge Function that previously fetched either attending or VTC-hosted events from api.truckersmp.com/v2/vtc/{vtcId}/events.",
+      "sections": []
+    },
+    "supabase/functions/tmp-player/index.ts": {
+      "overview": "Supabase Deno Edge Function acting as a CORS-enabled proxy for TruckersMP player lookups, validating a numeric tmpId and forwarding responses from api.truckersmp.com/v2/player/{tmpId}.",
+      "sections": []
+    },
+    "supabase/functions/vtc-events/index.ts": {
+      "overview": "Supabase Deno Edge Function providing a CORS-enabled proxy for TruckersMP VTC events, querying api.truckersmp.com/v2/vtc/{vtcId}/events using VTC_ID (defaulting to 76045) and returning the normalized event array.",
+      "sections": []
+    },
+    "tailwind.config.ts": {
+      "overview": "Tailwind CSS design-system configuration defining class-based dark mode, CSS-variable HSL semantic and Aura/glass color tokens, safe-area spacing, neon/glass shadows, custom keyframe animations, responsive heading scales, and tailwindcss-animate.",
+      "sections": []
+    },
+    "update instructions": {
+      "overview": "Manual developer release runbook detailing the four-step Tauri auto-updater workflow: bumping versions in package.json and tauri.conf.json, building and signing the NSIS installer, updating updater.json, and publishing a GitHub release.",
+      "sections": []
+    }
+  }
+}

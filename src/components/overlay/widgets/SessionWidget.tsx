@@ -12,7 +12,7 @@ interface WidgetProps {
   opacity: number;
 }
 
-export const SessionWidget: React.FC<WidgetProps> = ({
+export const SessionWidget = React.memo<WidgetProps>(({
   widget,
   opacity,
 }) => {
@@ -100,4 +100,4 @@ export const SessionWidget: React.FC<WidgetProps> = ({
       )}
     </div>
   );
-};
+});

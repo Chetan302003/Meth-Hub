@@ -10,7 +10,7 @@ interface WidgetProps {
   opacity: number;
 }
 
-export const IndicatorsWidget: React.FC<WidgetProps> = ({
+export const IndicatorsWidget = React.memo<WidgetProps>(({
   widget,
   telemetry,
   connected,
@@ -127,4 +127,4 @@ export const IndicatorsWidget: React.FC<WidgetProps> = ({
       )}
     </div>
   );
-};
+});

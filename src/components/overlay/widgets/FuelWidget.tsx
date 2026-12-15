@@ -11,7 +11,7 @@ interface WidgetProps {
   units?: 'metric' | 'imperial';
 }
 
-export const FuelWidget: React.FC<WidgetProps> = ({
+export const FuelWidget = React.memo<WidgetProps>(({
   widget,
   telemetry,
   connected,
@@ -37,15 +37,14 @@ export const FuelWidget: React.FC<WidgetProps> = ({
 
   return (
     <div
-      className={`flex items-center gap-2.5 px-3 py-1 rounded-lg border shadow-md text-xs select-none whitespace-nowrap h-8 transition-colors ${
-        isLowFuel ? 'border-amber-500' : 'border-white/10'
-      }`}
+      className={`flex items-center gap-2.5 px-3 py-1 rounded-lg border shadow-md text-xs select-none whitespace-nowrap h-8 transition-colors ${isLowFuel ? 'border-amber-500' : 'border-white/10'
+        }`}
       style={{ backgroundColor: `rgba(9, 14, 23, ${opacity})` }}
     >
       {showFuel && (
         <div className="flex items-center gap-1.5 font-mono">
           {isLowFuel ? (
-            <AlertTriangle size={13} className="text-amber-400 animate-pulse shrink-0" />
+            <AlertTriangle size={13} className="text-amber-400 shrink-0" />
           ) : (
             <Fuel size={13} className="text-cyan-400 shrink-0" />
           )}
@@ -66,4 +65,4 @@ export const FuelWidget: React.FC<WidgetProps> = ({
       )}
     </div>
   );
-};
+});

@@ -50,6 +50,7 @@ interface Announcement {
 
 export default function Announcements() {
   const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [editingAnnouncement, setEditingAnnouncement] = useState<Announcement | null>(null);
   const [form, setForm] = useState({
     title: '',
@@ -253,7 +254,25 @@ export default function Announcements() {
                       )}
                     </div>
                     <div className="mt-2 text-sm">
-                      <MarkdownView content={announcement.content} />
+                      <div className={!expandedIds.has(announcement.id) && announcement.content.length > 220 ? 'max-h-24 overflow-hidden relative' : ''}>
+                        <MarkdownView content={announcement.content} />
+                      </div>
+                      {announcement.content.length > 220 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpandedIds(prev => {
+                              const next = new Set(prev);
+                              if (next.has(announcement.id)) next.delete(announcement.id);
+                              else next.add(announcement.id);
+                              return next;
+                            });
+                          }}
+                          className="mt-1.5 text-xs font-medium text-primary hover:underline"
+                        >
+                          {expandedIds.has(announcement.id) ? 'Show less' : 'Show more'}
+                        </button>
+                      )}
                     </div>
                     <div className="flex items-center gap-4 mt-3 text-xs text-muted-foreground">
                       <span className="flex items-center gap-1">
@@ -301,7 +320,7 @@ export default function Announcements() {
         setEditingAnnouncement(null);
         setForm({ title: '', content: '', priority: 'normal' });
       }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editingAnnouncement ? 'Edit Announcement' : 'New Announcement'}</DialogTitle>
             <DialogDescription>

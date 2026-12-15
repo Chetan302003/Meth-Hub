@@ -19,7 +19,7 @@ function formatEta(seconds: number): string {
   return `${minutes}m`;
 }
 
-export const JobWidget: React.FC<WidgetProps> = ({
+export const JobWidget = React.memo<WidgetProps>(({
   widget,
   telemetry,
   connected,
@@ -29,8 +29,9 @@ export const JobWidget: React.FC<WidgetProps> = ({
   const options = widget.options || {};
   const isImperial = units === 'imperial';
   const job = telemetry?.job;
+  const isJobActive = !!(job?.active || telemetry?.busJob?.active);
 
-  if (!job || !job.active) {
+  if (!job || !isJobActive) {
     return (
       <div
         className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/10 shadow-md text-xs select-none whitespace-nowrap h-7 text-gray-400 font-mono"
@@ -43,7 +44,10 @@ export const JobWidget: React.FC<WidgetProps> = ({
   }
 
   const rawMass = job.cargoMass || 0;
+  const isPassengerJob = Boolean(telemetry?.busJob?.active) || (job.cargoId === 'passengers' && (!telemetry?.trailer || telemetry.trailer.length === 0));
+  const passengerCount = telemetry?.busJob?.passengersEnteringPlanned ?? Math.round(rawMass / 75);
   const massTonnes = rawMass > 500 ? (rawMass / 1000).toFixed(1) : rawMass.toFixed(1);
+  const jobIncome = job.income || job.revenue || 0;
 
   const rawDistM = Number(telemetry?.truck?.navigation?.distance || 0);
   const distanceKm = Math.max(0, rawDistM) / 1000;
@@ -64,12 +68,21 @@ export const JobWidget: React.FC<WidgetProps> = ({
       className="flex items-center gap-2.5 px-3 py-1 rounded-lg border border-white/10 shadow-md text-xs select-none whitespace-nowrap h-8"
       style={{ backgroundColor: `rgba(9, 14, 23, ${opacity})` }}
     >
-      {/* Cargo & Tonnes */}
+      {/* Cargo & Tonnes / Passengers */}
       {showCargo && (
         <div className="flex items-center gap-1.5">
           <Package size={13} className="text-cyan-400 shrink-0" />
           <span className="font-semibold text-white truncate max-w-[150px]">{job.cargo || 'Cargo'}</span>
-          <span className="font-mono text-[10px] text-gray-400">({massTonnes}t)</span>
+          <span className="font-mono text-[10px] text-gray-400">
+            {isPassengerJob ? `(${passengerCount} pax)` : `(${massTonnes}t)`}
+          </span>
+        </div>
+      )}
+
+      {/* Income */}
+      {jobIncome > 0 && (
+        <div className="flex items-center border-l border-white/10 pl-2 font-mono text-emerald-400 font-semibold">
+          <span>${jobIncome.toLocaleString()}</span>
         </div>
       )}
 
@@ -101,4 +114,4 @@ export const JobWidget: React.FC<WidgetProps> = ({
       )}
     </div>
   );
-};
+});

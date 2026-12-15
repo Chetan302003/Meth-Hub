@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useTelemetry, useAutoJobLogger } from '@/hooks/useTelemetry';
 import { useLocalDb } from '@/hooks/useLocalDb';
 import { sendDiscordWebhook } from '@/lib/discord';
@@ -7,13 +7,15 @@ import { toast } from 'sonner';
 import { useAuth } from '@/hooks/useAuth';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Sentry from '@sentry/react';
+import { supabase } from '@/integrations/supabase/client';
 
 const TelemetryContext = createContext<any>(null);
 
 export function TelemetryProvider({ children }: { children: React.ReactNode }) {
+  const isOverlay = typeof window !== 'undefined' && window.location.href.includes('/overlay');
   const { user, isApproved } = useAuth();
   const telemetry = useTelemetry();
-  const logger = useAutoJobLogger();
+  const logger = useAutoJobLogger(!isOverlay);
   const queryClient = useQueryClient();
 
   const { saveJobLocally, syncJobsToSupabase } = useLocalDb();
@@ -29,6 +31,8 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const autoSync = async () => {
+      // Only run auto-logging in the main window, never in the overlay window
+      if (window.location.href.includes('/overlay')) return;
       if (logger.isLogging && user && isApproved && !isSavingRef.current) {
         isSavingRef.current = true;
         const jobData = logger.prepareJobData();
@@ -139,7 +143,19 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
 
           if (user?.user_metadata?.username && lastWebhookSentId.current !== jobData.job_id) {
             lastWebhookSentId.current = jobData.job_id;
-            const avatarUrl = user.user_metadata.avatar_url || "https://i.ibb.co/wNRBF3zj/logo-png.png";
+            let avatarUrl = user.user_metadata.avatar_url || "https://i.ibb.co/wNRBF3zj/logo-png.png";
+            try {
+              const { data: profile } = await supabase
+                .from('profiles')
+                .select('avatar_url')
+                .eq('user_id', user.id)
+                .maybeSingle();
+              if (profile?.avatar_url) {
+                avatarUrl = profile.avatar_url;
+              }
+            } catch {
+              // Fallback to user_metadata / default logo
+            }
 
             sendDiscordWebhook('job_completed', {
               username: user.user_metadata.username,
@@ -181,8 +197,10 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
     autoSync();
   }, [logger.isLogging, user, isApproved, logger.prepareJobData, saveJobLocally, syncJobsToSupabase, queryClient]);
 
+  const contextValue = useMemo(() => ({ telemetry, logger }), [telemetry, logger]);
+
   return (
-    <TelemetryContext.Provider value={{ telemetry, logger }}>
+    <TelemetryContext.Provider value={contextValue}>
       {children}
     </TelemetryContext.Provider>
   );

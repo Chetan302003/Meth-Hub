@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useFleetStats } from '@/hooks/useFleetStats';
+import { useChartAnimations } from '@/hooks/useChartAnimations';
 import { GlassCard, StatCard } from '@/components/layout/GlassCard';
 import {
   MapPin,
@@ -17,11 +18,16 @@ import {
   Layers,
   Search,
   AlertTriangle,
-  ArrowLeft
+  ArrowLeft,
+  Download
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { toast } from 'sonner';
+import { isTauri } from '@/lib/tauri';
+import { save } from '@tauri-apps/plugin-dialog';
+import { writeTextFile } from '@tauri-apps/plugin-fs';
 import {
   AreaChart,
   Area,
@@ -42,6 +48,7 @@ import {
 } from 'recharts';
 
 export default function FleetOverview() {
+  const [chartAnimations] = useChartAnimations();
   const {
     stats,
     monthlyData,
@@ -86,27 +93,93 @@ export default function FleetOverview() {
 
   const distanceTrend = prevMonthData && prevMonthData.distance > 0 && currentMonthData
     ? {
-        value: Math.abs(Number((((currentMonthData.distance - prevMonthData.distance) / prevMonthData.distance) * 100).toFixed(1))),
-        isPositive: currentMonthData.distance >= prevMonthData.distance
-      }
+      value: Math.abs(Number((((currentMonthData.distance - prevMonthData.distance) / prevMonthData.distance) * 100).toFixed(1))),
+      isPositive: currentMonthData.distance >= prevMonthData.distance
+    }
     : undefined;
 
   const revenueTrend = prevMonthData && prevMonthData.income > 0 && currentMonthData
     ? {
-        value: Math.abs(Number((((currentMonthData.income - prevMonthData.income) / prevMonthData.income) * 100).toFixed(1))),
-        isPositive: currentMonthData.income >= prevMonthData.income
-      }
+      value: Math.abs(Number((((currentMonthData.income - prevMonthData.income) / prevMonthData.income) * 100).toFixed(1))),
+      isPositive: currentMonthData.income >= prevMonthData.income
+    }
     : undefined;
 
   const profitTrend = prevMonthData && prevMonthData.profit !== 0 && currentMonthData
     ? {
-        value: Math.abs(Number((((currentMonthData.profit - prevMonthData.profit) / Math.abs(prevMonthData.profit)) * 100).toFixed(1))),
-        isPositive: currentMonthData.profit >= prevMonthData.profit
-      }
+      value: Math.abs(Number((((currentMonthData.profit - prevMonthData.profit) / Math.abs(prevMonthData.profit)) * 100).toFixed(1))),
+      isPositive: currentMonthData.profit >= prevMonthData.profit
+    }
     : undefined;
 
   const hasFinancialData = monthlyData.some(d => d.income > 0 || d.expenses > 0);
   const hasDistanceData = monthlyData.some(d => d.distance > 0);
+
+  const exportFleetCsv = async () => {
+    const esc = (val: string | number) => {
+      const str = String(val ?? '');
+      return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    };
+
+    const lines: string[] = [
+      'Section,Metric,Value,Extra',
+      `Summary,Total Distance (km),${stats.total_distance ?? 0},`,
+      `Summary,Total Revenue ($),${stats.total_income ?? 0},`,
+      `Summary,Total Profit ($),${stats.total_profit ?? 0},`,
+      `Summary,Total Deliveries,${stats.total_deliveries ?? 0},`,
+      `Summary,Fuel Consumed (L),${stats.total_fuel ?? 0},`,
+      `Summary,Active Drivers,${stats.active_drivers ?? 0},`,
+      '',
+      'Monthly Performance,Month,Income ($),Expenses ($),Profit ($),Distance (km)',
+      ...monthlyData.map(m =>
+        ['Monthly Performance', esc(m.month), m.income, m.expenses, m.profit, m.distance].join(',')
+      ),
+      '',
+      'Cargo Distribution,Category,Share (%),Deliveries,Weight (t)',
+      ...categoryDistribution.map(c =>
+        ['Cargo Distribution', esc(c.name), c.value, c.count, c.weight ?? 0].join(',')
+      ),
+      '',
+      'Popular Routes,Route,Trips,Avg Distance (km)',
+      ...routeData.map(r =>
+        ['Popular Routes', esc(r.route), r.trips, r.distance].join(',')
+      ),
+    ];
+
+    const csvContent = lines.join('\n');
+    const defaultFilename = `fleet-overview-${new Date().toISOString().slice(0, 10)}.csv`;
+
+    if (isTauri()) {
+      try {
+        const filePath = await save({
+          defaultPath: defaultFilename,
+          filters: [{ name: 'CSV', extensions: ['csv'] }],
+        });
+        if (!filePath) return;
+        await writeTextFile(filePath, csvContent);
+        toast.success('CSV exported successfully', {
+          description: `Saved to: ${filePath}`,
+        });
+      } catch (err) {
+        console.error('Failed to export CSV:', err);
+        toast.error('Failed to export CSV file');
+      }
+      return;
+    }
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = defaultFilename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success('CSV exported successfully', {
+      description: `Saved to your Downloads folder as ${defaultFilename}`,
+    });
+  };
 
   // ── Render 1: Monthly Performance Card ──
   const renderMonthlyCard = (isExpanded = false) => (
@@ -165,6 +238,7 @@ export default function FleetOverview() {
                 fill="url(#incomeGradient)"
                 name="Income"
                 strokeWidth={2}
+                isAnimationActive={chartAnimations}
               />
               <Area
                 type="monotone"
@@ -173,6 +247,7 @@ export default function FleetOverview() {
                 fill="url(#expenseGradient)"
                 name="Expenses"
                 strokeWidth={2}
+                isAnimationActive={chartAnimations}
               />
             </AreaChart>
           </ResponsiveContainer>
@@ -277,6 +352,7 @@ export default function FleetOverview() {
                 strokeWidth={3}
                 dot={{ fill: 'hsl(150, 100%, 50%)', strokeWidth: 2, r: 4 }}
                 activeDot={{ r: 6, fill: 'hsl(150, 100%, 60%)' }}
+                isAnimationActive={chartAnimations}
               />
             </LineChart>
           </ResponsiveContainer>
@@ -355,9 +431,9 @@ export default function FleetOverview() {
     const filteredList = (cargoSearchQuery.trim() === '')
       ? categories
       : categories.filter(item => {
-          const q = cargoSearchQuery.toLowerCase().trim();
-          return item.name.toLowerCase().includes(q);
-        });
+        const q = cargoSearchQuery.toLowerCase().trim();
+        return item.name.toLowerCase().includes(q);
+      });
 
     return (
       <GlassCard className="flex flex-col h-full">
@@ -387,58 +463,64 @@ export default function FleetOverview() {
               {/* Left Column: Donut Chart with Center Stat */}
               <div className="lg:col-span-5 h-[380px] flex items-center justify-center relative">
                 {/* Center Stat in Donut Hole (rendered behind the chart with z-0) */}
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
-                  <span className="text-3xl font-extrabold text-white tracking-tight">
-                    {totalCargoLoads}
-                  </span>
-                  <span className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">
-                    Total Loads
-                  </span>
-                </div>
+                <div
+                  className="relative w-full h-full"
+                  onMouseLeave={() => setHoveredCategoryIndex(undefined)}
+                >
+                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
+                    <span className="text-3xl font-extrabold text-white tracking-tight">
+                      {totalCargoLoads}
+                    </span>
+                    <span className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">
+                      Total Loads
+                    </span>
+                  </div>
 
-                <ResponsiveContainer width="100%" height="100%" className="relative z-10">
-                  <PieChart onMouseLeave={() => setHoveredCategoryIndex(undefined)}>
-                    <Pie
-                      data={categories}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={85}
-                      outerRadius={145}
-                      paddingAngle={3}
-                      dataKey="count"
-                      nameKey="name"
-                      activeIndex={hoveredCategoryIndex}
-                      onMouseEnter={(_, index) => setHoveredCategoryIndex(index)}
-                      onMouseLeave={() => setHoveredCategoryIndex(undefined)}
-                      activeShape={(props: any) => {
-                        const { cx, cy, innerRadius, outerRadius, startAngle, endAngle, fill } = props;
-                        return (
-                          <g style={{ outline: 'none' }}>
-                            <Sector
-                              cx={cx}
-                              cy={cy}
-                              innerRadius={innerRadius}
-                              outerRadius={outerRadius + 5}
-                              startAngle={startAngle}
-                              endAngle={endAngle}
-                              fill={fill}
-                              style={{ outline: 'none', filter: 'drop-shadow(0 0 8px rgba(255, 255, 255, 0.25))' }}
-                            />
-                          </g>
-                        );
-                      }}
-                    >
-                      {categories.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} style={{ outline: 'none' }} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      content={CargoCustomTooltip}
-                      isAnimationActive={false}
-                      wrapperStyle={{ zIndex: 1000, pointerEvents: 'none' }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
+                  <ResponsiveContainer width="100%" height="100%" className="relative z-10">
+                    <PieChart onMouseLeave={() => setHoveredCategoryIndex(undefined)}>
+                      <Pie
+                        data={categories}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={85}
+                        outerRadius={145}
+                        paddingAngle={3}
+                        dataKey="count"
+                        nameKey="name"
+                        isAnimationActive={chartAnimations}
+                        activeIndex={hoveredCategoryIndex}
+                        onMouseEnter={(_, index) => setHoveredCategoryIndex(index)}
+                        onMouseLeave={() => setHoveredCategoryIndex(undefined)}
+                        activeShape={(props: any) => {
+                          const { cx, cy, innerRadius, outerRadius, startAngle, endAngle, fill } = props;
+                          return (
+                            <g style={{ outline: 'none' }}>
+                              <Sector
+                                cx={cx}
+                                cy={cy}
+                                innerRadius={innerRadius}
+                                outerRadius={outerRadius + 5}
+                                startAngle={startAngle}
+                                endAngle={endAngle}
+                                fill={fill}
+                                style={{ outline: 'none', filter: 'drop-shadow(0 0 8px rgba(255, 255, 255, 0.25))' }}
+                              />
+                            </g>
+                          );
+                        }}
+                      >
+                        {categories.map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={entry.color} style={{ outline: 'none' }} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        content={CargoCustomTooltip}
+                        isAnimationActive={false}
+                        wrapperStyle={{ zIndex: 1000, pointerEvents: 'none' }}
+                      />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
               </div>
 
               {/* Right Column: Key Stats & Complete Searchable Breakdown */}
@@ -535,7 +617,10 @@ export default function FleetOverview() {
           ) : (
             /* Grid View: Sized nicely to fill container in All Charts */
             <>
-              <div className="h-72 flex items-center justify-center relative">
+              <div
+                className="h-72 flex items-center justify-center relative"
+                onMouseLeave={() => setHoveredCategoryGridIndex(undefined)}
+              >
                 {/* Center Stat in Donut Hole (rendered behind the chart with z-0) */}
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
                   <span className="text-2xl font-bold text-white">
@@ -557,6 +642,7 @@ export default function FleetOverview() {
                       paddingAngle={3}
                       dataKey="count"
                       nameKey="name"
+                      isAnimationActive={chartAnimations}
                       activeIndex={hoveredCategoryGridIndex}
                       onMouseEnter={(_, index) => setHoveredCategoryGridIndex(index)}
                       onMouseLeave={() => setHoveredCategoryGridIndex(undefined)}
@@ -691,6 +777,7 @@ export default function FleetOverview() {
                   fill="url(#popularRouteGrad)"
                   radius={[0, isExpanded ? 8 : 6, isExpanded ? 8 : 6, 0]}
                   maxBarSize={isExpanded ? 38 : 30}
+                  isAnimationActive={chartAnimations}
                 />
               </BarChart>
             </ResponsiveContainer>
@@ -775,15 +862,26 @@ export default function FleetOverview() {
             <h1 className="text-3xl font-bold gradient-text">Fleet Overview</h1>
             <p className="text-muted-foreground mt-1">Combined VTC performance statistics</p>
           </div>
-          <Button
-            variant="outline"
-            onClick={refresh}
-            disabled={loading}
-            className="gap-2 rounded-full"
-          >
-            <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
-            Refresh Data
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={exportFleetCsv}
+              disabled={loading}
+              className="gap-2 rounded-full"
+            >
+              <Download size={18} />
+              Export CSV
+            </Button>
+            <Button
+              variant="outline"
+              onClick={refresh}
+              disabled={loading}
+              className="gap-2 rounded-full"
+            >
+              <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
+              Refresh Data
+            </Button>
+          </div>
         </div>
 
         {/* Database Error Banner with Retry */}

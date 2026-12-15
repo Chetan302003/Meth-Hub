@@ -50,7 +50,7 @@ export const Titlebar = () => {
               }`} />
 
             <span className="text-[10px] font-black italic tracking-widest text-white/70 uppercase">
-              Meth Terminal <span className={isMaximized ? 'text-aura-green drop-shadow-[0_0_3px_#39FF14]' : ''}>Active</span>
+              MY HUB Terminal <span className={isMaximized ? 'text-aura-green drop-shadow-[0_0_3px_#39FF14]' : ''}>Active</span>
             </span>
           </div>
         </div>

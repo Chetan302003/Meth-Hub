@@ -1,5 +1,6 @@
 import { useAuth } from '@/hooks/useAuth';
 import { usePersonalStats } from '@/hooks/useFleetStats';
+import { useChartAnimations } from '@/hooks/useChartAnimations';
 import { GlassCard, StatCard, MiniStat } from '@/components/layout/GlassCard';
 import { 
   MapPin, 
@@ -38,6 +39,7 @@ const CHART_COLORS = {
 };
 
 export default function MyStats() {
+  const [chartAnimations] = useChartAnimations();
   const { user, profile } = useAuth();
   const { stats, recentJobs, loading } = usePersonalStats(user?.id);
 
@@ -190,6 +192,7 @@ export default function MyStats() {
                       stroke={CHART_COLORS.cyan}
                       strokeWidth={2}
                       fill="url(#myDistanceGradient)" 
+                      isAnimationActive={chartAnimations}
                     />
                     <Line 
                       type="monotone" 
@@ -198,6 +201,7 @@ export default function MyStats() {
                       stroke={CHART_COLORS.amber}
                       strokeWidth={2.5}
                       dot={{ fill: CHART_COLORS.amber, r: 4 }}
+                      isAnimationActive={chartAnimations}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -238,6 +242,7 @@ export default function MyStats() {
                       name="damage"
                       fill="url(#damageGradient)"
                       radius={[6, 6, 0, 0]}
+                      isAnimationActive={chartAnimations}
                     />
                   </BarChart>
                 </ResponsiveContainer>

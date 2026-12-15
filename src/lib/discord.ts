@@ -21,18 +21,17 @@ export interface JobCompletedPayload extends JobStartedPayload {
   damage_percent: number;
   status: string;
   duration_seconds?: number;
+  stops?: number;
 }
 
 const WEBHOOK_URL = import.meta.env.VITE_DISCORD_WEBHOOK_URL;
 
-function formatDuration(seconds: number): string {
-  if (!seconds || seconds <= 0) return 'Unknown';
+function formatDurationCompact(seconds?: number): string {
+  if (!seconds || seconds <= 0) return '0m';
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
-  const s = Math.floor(seconds % 60);
-  if (h > 0) return `${h} hours ${m} minutes ${s} seconds`;
-  if (m > 0) return `${m} minutes ${s} seconds`;
-  return `${s} seconds`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(1, m)}m`;
 }
 
 export const sendDiscordWebhook = async (
@@ -45,97 +44,89 @@ export const sendDiscordWebhook = async (
   }
 
   const isCompleted = type === 'job_completed';
+  if (!isCompleted) return;
+
   const cPayload = payload as JobCompletedPayload;
+  const isDelivered = cPayload.status === 'completed' || cPayload.status === 'delivered';
+  const isBusJob = cPayload.cargo_type === 'Passengers';
 
-  // Colors: 3447003 (Blue) for started, 3066993 (Green) for completed, 15158332 (Red) for cancelled
-  let color = 3447003; 
-  let title = `Job Started - #${payload.job_id.replace('job_', '').substring(0, 8)}`;
-  
-  if (isCompleted) {
-    if (cPayload.status === 'completed' || cPayload.status === 'delivered') {
-      color = 3066993;
-      title = `Job Completed - #${payload.job_id.replace('job_', '').substring(0, 8)}`;
-    } else {
-      color = 15158332;
-      title = `Job Cancelled - #${payload.job_id.replace('job_', '').substring(0, 8)}`;
-    }
-  }
-
-  const startedDate = new Date(payload.started_at);
-  const formattedStarted = startedDate.toISOString().replace('T', ' ').substring(0, 16);
+  const color = isDelivered ? 3066993 : 15158332;
+  const title = isDelivered ? 'Job delivered' : 'Job cancelled';
+  const description = isBusJob
+    ? `**${cPayload.username}** ${isDelivered ? 'completed' : 'cancelled'} a coach route from **${cPayload.origin_city}** to **${cPayload.destination_city}**.`
+    : `**${cPayload.username}** ${isDelivered ? 'delivered' : 'cancelled'} **${cPayload.cargo_type}** from **${cPayload.origin_city}** to **${cPayload.destination_city}**.`;
 
   const fields = [
     {
-      name: "🗺️ Route",
-      value: `**${payload.origin_city}** to **${payload.destination_city}**\n${Math.round(isCompleted ? cPayload.distance_km : payload.planned_distance_km).toLocaleString()} km${!isCompleted ? ' (Planned)' : ''}`,
-      inline: true
+      name: 'Distance',
+      value: `${cPayload.distance_km.toFixed(1)} km`,
+      inline: true,
     },
     {
-      name: "📦 Cargo",
-      value: `${payload.cargo_type} (${payload.cargo_weight} t)`,
-      inline: true
+      name: 'Revenue',
+      value: `${Math.round(cPayload.revenue).toLocaleString()} EUR`,
+      inline: true,
     },
     {
-      name: "🚚 Truck",
-      value: payload.truck_name,
-      inline: true
-    }
+      name: 'Duration',
+      value: formatDurationCompact(cPayload.duration_seconds),
+      inline: true,
+    },
   ];
 
-  if (isCompleted) {
+  if (isBusJob) {
+    const satisfaction = Math.max(0, 100 - (cPayload.damage_percent || 0));
     fields.push(
       {
-        name: "⛽ Fuel",
-        value: `${Math.round(cPayload.fuel_consumed).toLocaleString()} l`,
-        inline: true
+        name: 'Stops',
+        value: `${cPayload.stops ?? 1}`,
+        inline: true,
       },
       {
-        name: "📏 Economy",
-        value: `${cPayload.avg_fuel_consumption.toFixed(1)} l/100km`,
-        inline: true
+        name: 'Satisfaction',
+        value: `${satisfaction.toFixed(1)}%`,
+        inline: true,
       },
       {
-        name: "💰 Revenue",
-        value: new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cPayload.revenue),
-        inline: true
-      },
-      {
-        name: "👮‍♂️ Expenses",
-        value: new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cPayload.expenses),
-        inline: true
-      },
-      {
-        name: "📅 Started",
-        value: formattedStarted,
-        inline: true
+        name: 'Vehicle',
+        value: cPayload.truck_name,
+        inline: true,
       }
     );
-    
-    if (cPayload.duration_seconds) {
-      fields.push({
-        name: "⏲️ Duration",
-        value: formatDuration(cPayload.duration_seconds),
-        inline: true
-      });
-    }
   } else {
-    fields.push({
-      name: "📅 Started",
-      value: formattedStarted,
-      inline: true
-    });
+    fields.push(
+      {
+        name: 'Cargo damage',
+        value: `${(cPayload.damage_percent || 0).toFixed(1)}%`,
+        inline: true,
+      },
+      {
+        name: 'Vehicle',
+        value: cPayload.truck_name,
+        inline: true,
+      },
+      {
+        name: 'Cargo mass',
+        value: `${Math.round((cPayload.cargo_weight || 0) * 1000).toLocaleString()}`,
+        inline: true,
+      }
+    );
   }
 
   const fallbackAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(payload.username)}&background=3447003&color=fff`;
 
   const embed: any = {
     title,
+    description,
     color,
     author: {
       name: payload.username,
       icon_url: payload.avatar_url || fallbackAvatar
     },
-    fields: fields,
+    thumbnail: {
+      url: payload.avatar_url || fallbackAvatar
+    },
+    fields,
     footer: {
       text: "Provided by METH VTC",
       icon_url: "https://media.discordapp.net/attachments/1069502621062086707/1118165684610732152/Aura_VTC_Logo.png"

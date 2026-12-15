@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { useBrightness } from '@/hooks/useBrightness';
+import { useChartAnimations } from '@/hooks/useChartAnimations';
 import { supabase } from '@/integrations/supabase/client';
 import { GlassCard } from '@/components/layout/GlassCard';
 import { Button } from '@/components/ui/button';
@@ -51,6 +52,7 @@ import {
 export default function Settings() {
   const { user, profile, roles } = useAuth();
   const { brightness, setBrightness, resetBrightness, MIN_BRIGHTNESS, MAX_BRIGHTNESS } = useBrightness();
+  const [chartAnimations, setChartAnimations] = useChartAnimations();
   const [loading, setLoading] = useState(false);
   const [fetchingAvatar, setFetchingAvatar] = useState<'tmp' | 'tlmp' | null>(null);
   const [tmpId, setTmpId] = useState(profile?.tmp_id || '');
@@ -792,12 +794,30 @@ export default function Settings() {
               Performance
             </h3>
 
-            <div className="p-4 rounded-xl bg-muted/30">
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                This app is optimized for low resource usage with ~40MB RAM footprint.
-                Uses CSS transforms for GPU-accelerated animations and virtual lists
-                to prevent memory bloat. Safe to run alongside ETS2/ATS.
-              </p>
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-muted/30">
+                <div>
+                  <Label htmlFor="chart-animations" className="text-sm font-medium cursor-pointer">
+                    Chart Animations
+                  </Label>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Enable smooth transitions on Dashboard, Fleet Overview, and My Stats charts (off by default for smoother performance)
+                  </p>
+                </div>
+                <Switch
+                  id="chart-animations"
+                  checked={chartAnimations}
+                  onCheckedChange={setChartAnimations}
+                />
+              </div>
+
+              <div className="p-4 rounded-xl bg-muted/30">
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  This app is optimized for low resource usage with ~40MB RAM footprint.
+                  Uses CSS transforms for GPU-accelerated animations and virtual lists
+                  to prevent memory bloat. Safe to run alongside ETS2/ATS.
+                </p>
+              </div>
             </div>
           </GlassCard>
 

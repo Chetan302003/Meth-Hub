@@ -615,7 +615,7 @@ export function useFleetStats() {
         try {
           const Database = (await import('@tauri-apps/plugin-sql')).default;
           const db = await Database.load('sqlite:meth_logs.db');
-          const localRows = await db.select<any[]>('SELECT * FROM job_logs_queue');
+          const localRows = await db.select<any[]>('SELECT * FROM job_logs_queue WHERE synced = 0');
           if (localRows && localRows.length > 0) {
             for (const row of localRows) {
               try {

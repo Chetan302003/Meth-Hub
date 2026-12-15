@@ -13,7 +13,7 @@ interface WidgetProps {
 
 const NOTIFICATION_DURATION_MS = 2000;
 
-export const NotificationsWidget: React.FC<WidgetProps> = ({
+export const NotificationsWidget = React.memo<WidgetProps>(({
   widget,
   telemetry,
   connected,
@@ -164,4 +164,4 @@ export const NotificationsWidget: React.FC<WidgetProps> = ({
       )}
     </div>
   );
-};
+});

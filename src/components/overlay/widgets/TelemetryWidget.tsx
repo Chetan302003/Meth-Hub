@@ -26,7 +26,7 @@ function formatGear(gear: number, displayedGear?: number): string {
   return `D${g}`;
 }
 
-export const TelemetryWidget: React.FC<WidgetProps> = ({
+export const TelemetryWidget = React.memo<WidgetProps>(({
   widget,
   telemetry,
   connected,
@@ -131,4 +131,4 @@ export const TelemetryWidget: React.FC<WidgetProps> = ({
       )}
     </div>
   );
-};
+});

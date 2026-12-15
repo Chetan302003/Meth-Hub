@@ -617,6 +617,9 @@ pub fn start_overlay_sync_task(app: AppHandle) {
                     let _ = win.set_always_on_top(true);
                     let _ = win.show();
                     last_visible = Some(true);
+                } else {
+                    // Re-assert topmost while game is focused so the game window cannot cover the overlay
+                    let _ = win.set_always_on_top(true);
                 }
             } else {
                 if last_visible != Some(false) {
