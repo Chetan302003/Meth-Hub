@@ -52,11 +52,13 @@ jobs:
             cp "$GITHUB_WORKSPACE/.ua/code-lessons.json" packages/dashboard/public/code-lessons.json
           fi
           pnpm --filter @understand-anything/dashboard build
+          rm -rf "$GITHUB_WORKSPACE/ua-dist"
+          cp -r packages/dashboard/dist "$GITHUB_WORKSPACE/ua-dist"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: /tmp/ua/packages/dashboard/dist
+          path: ua-dist
 
       - name: Deploy to GitHub Pages
         id: deployment
