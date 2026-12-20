@@ -20,7 +20,7 @@ export const ConditionWidget = React.memo<WidgetProps>(({
   const rawTruckDamage = Number(telemetry?.truck?.damage?.total || 0);
   const truckDamage = Math.round(rawTruckDamage);
 
-  const isPassenger = Boolean(telemetry?.busJob?.active) || (telemetry?.job?.cargoId === 'passengers' && (!telemetry?.trailer || telemetry.trailer.length === 0));
+  const isPassenger = telemetry?.jobType === 'coach';
   const sat = telemetry?.busJob?.passengerSatisfaction ?? (telemetry?.job as any)?.passengerSatisfaction;
   let passengerDamage = 0;
   if (sat !== undefined && sat > 0) {

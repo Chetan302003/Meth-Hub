@@ -167,7 +167,7 @@ export function TelemetryPanel() {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <JobStat label="Income" value={`$${(data.job.income || data.job.revenue || 0).toLocaleString()}`} />
             <JobStat label="Planned" value={`${(stickyPlannedDistance > 0 ? stickyPlannedDistance : (data.job.plannedDistance || 0)).toFixed(0)} km`} />
-            {(Boolean(data.busJob?.active) || (data.job.cargoId === 'passengers' && (!data.trailer || data.trailer.length === 0))) ? (
+            {data.jobType === 'coach' ? (
               <JobStat
                 label="Passengers"
                 value={`${data.busJob?.passengersEnteringPlanned ?? Math.round((data.job.cargoMass || 0) / 75)}`}
@@ -175,7 +175,7 @@ export function TelemetryPanel() {
             ) : (
               <JobStat label="Weight" value={`${(data.job.cargoMass / 1000).toFixed(1)} t`} />
             )}
-            <JobStat label="Cargo Damage" value={`${data.job.progress.toFixed(1)}%`} isCritical={data.job.progress > 2} />
+            <JobStat label="Cargo Damage" value={`${(data.job.cargoDamageLive ?? data.job.cargoDamage ?? 0).toFixed(1)}%`} isCritical={(data.job.cargoDamageLive ?? data.job.cargoDamage ?? 0) > 2} />
           </div>
 
           <div className="mt-4 grid grid-cols-2 gap-4">

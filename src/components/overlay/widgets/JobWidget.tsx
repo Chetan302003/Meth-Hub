@@ -29,7 +29,7 @@ export const JobWidget = React.memo<WidgetProps>(({
   const options = widget.options || {};
   const isImperial = units === 'imperial';
   const job = telemetry?.job;
-  const isJobActive = !!(job?.active || telemetry?.busJob?.active);
+  const isJobActive = telemetry?.jobType !== 'none' && Boolean(job?.active);
 
   if (!job || !isJobActive) {
     return (
@@ -44,7 +44,7 @@ export const JobWidget = React.memo<WidgetProps>(({
   }
 
   const rawMass = job.cargoMass || 0;
-  const isPassengerJob = Boolean(telemetry?.busJob?.active) || (job.cargoId === 'passengers' && (!telemetry?.trailer || telemetry.trailer.length === 0));
+  const isPassengerJob = telemetry?.jobType === 'coach';
   const passengerCount = telemetry?.busJob?.passengersEnteringPlanned ?? Math.round(rawMass / 75);
   const massTonnes = rawMass > 500 ? (rawMass / 1000).toFixed(1) : rawMass.toFixed(1);
   const jobIncome = job.income || job.revenue || 0;

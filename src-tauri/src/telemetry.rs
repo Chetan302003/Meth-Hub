@@ -1,11 +1,12 @@
 // src-tauri/src/telemetry.rs
-// Synchronized with minimal aura_hub_telemetry.cpp + requested channels
+// Synchronized with minimal myhub_telemetry.cpp + requested channels
 // Shared Memory Version: 7
 
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::iter::once;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Memory::{
     MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ,
@@ -13,6 +14,13 @@ use windows::Win32::System::Memory::{
 
 const SHARED_MEM_NAME: &str = "Local\\AuraHubTelemetry";
 const SHARED_MEM_VERSION: u32 = 7;
+
+// 0 = no active job seen yet, 1 = truck, 2 = coach
+static LAST_SESSION_WAS_BUS: AtomicU8 = AtomicU8::new(0);
+// Epoch seconds when the current job transitioned to finished/inactive (0 = active or already cleared)
+static JOB_DONE_SINCE_SECS: AtomicU64 = AtomicU64::new(0);
+// Whether the current finished window is still within the 3-second logging grace period
+static IN_COMPLETION_WINDOW: AtomicU8 = AtomicU8::new(0);
 const MAX_WHEELS: usize = 16;
 const MAX_TRAILERS: usize = 3;
 const MAX_HSHIFTER_SLOTS: usize = 32;
@@ -386,12 +394,21 @@ pub struct BusTelemetryDataRaw {
     pub passenger_satisfaction: f32,
 }
 
+#[derive(Serialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum JobType {
+    None,
+    Truck,
+    Coach,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryData {
     pub game: GameInfo,
     pub truck: TruckInfo,
     pub trailer: Vec<TrailerInfo>, // Changed to array
+    pub job_type: JobType,
     pub job: Option<JobInfo>,
     pub bus_job: Option<BusJobInfo>,
     pub events: EventSummary,
@@ -596,6 +613,7 @@ pub struct BusJobInfo {
 #[serde(rename_all = "camelCase")]
 pub struct EventSummary {
     pub job_finished_count: u32,
+    pub bus_jobs_finished_count: u32,
     pub last_ferry_source_id: String,
     pub last_ferry_target_id: String,
     pub last_train_source_id: String,
@@ -752,39 +770,61 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
         UnmapViewOfFile(ptr).ok();
         CloseHandle(hmap).ok();
 
-        let is_bus_session = raw.bus_job_active == 1
-            || read_cstr(&raw.job_cargo_name) == "Passengers"
-            || read_cstr(&raw.job_cargo_id) == "passengers";
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        let job_type = if raw.bus_job_active == 1 {
+            JobType::Coach
+        } else if raw.job_active == 1 {
+            JobType::Truck
+        } else {
+            JobType::None
+        };
+
+        if job_type == JobType::Coach {
+            LAST_SESSION_WAS_BUS.store(2, Ordering::Relaxed);
+            JOB_DONE_SINCE_SECS.store(0, Ordering::Relaxed);
+            IN_COMPLETION_WINDOW.store(1, Ordering::Relaxed);
+        } else if job_type == JobType::Truck {
+            LAST_SESSION_WAS_BUS.store(1, Ordering::Relaxed);
+            JOB_DONE_SINCE_SECS.store(0, Ordering::Relaxed);
+            IN_COMPLETION_WINDOW.store(1, Ordering::Relaxed);
+        } else if IN_COMPLETION_WINDOW.load(Ordering::Relaxed) == 1 {
+            let done_since = JOB_DONE_SINCE_SECS.load(Ordering::Relaxed);
+            if done_since == 0 {
+                JOB_DONE_SINCE_SECS.store(now_secs, Ordering::Relaxed);
+            } else if now_secs.saturating_sub(done_since) >= 6 {
+                // 6 seconds elapsed after job finished (> 5s frontend timer): clear job, bus_job & trailers, keep counters only
+                IN_COMPLETION_WINDOW.store(0, Ordering::Relaxed);
+                JOB_DONE_SINCE_SECS.store(0, Ordering::Relaxed);
+            }
+        }
+
+        let in_window = IN_COMPLETION_WINDOW.load(Ordering::Relaxed) == 1;
+        let visible_type = match job_type {
+            JobType::None if in_window => {
+                if LAST_SESSION_WAS_BUS.load(Ordering::Relaxed) == 2 {
+                    JobType::Coach
+                } else {
+                    JobType::Truck
+                }
+            }
+            t => t,
+        };
+        let job_still_visible = visible_type != JobType::None;
+        let is_bus_session_resolved = visible_type == JobType::Coach;
 
         let mut trailers = Vec::new();
-        if !is_bus_session {
+        if job_still_visible && !is_bus_session_resolved {
             for i in 0..MAX_TRAILERS {
                 let id_raw = read_cstr(&raw.trailer_id[i]);
                 let attached_flag = { raw.trailer_attached[i] };
                 let wear = { raw.trailer_wear_chassis[i] } * 100.0;
 
-                let mut has_physics = false;
-                if i == 0 {
-                    // Check wheels of the primary trailer slot
-                    for w in 0..6 {
-                        if w < MAX_WHEELS {
-                            if { raw.trailer_wheel_substance[w] } > 0
-                                || { raw.trailer_wheel_on_ground[w] } > 0
-                                || { raw.trailer_wheel_susp[w] } > 0.0
-                            {
-                                has_physics = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                // A trailer is attached if:
-                // 1) The connected boolean is 1
-                // 2) Or it has active physics
-                // 3) Or slot 0 has an active job or chassis wear or non-empty ID
-                let is_attached = attached_flag == 1
-                    || (i == 0 && (raw.job_active == 1 || has_physics || wear > 0.0 || !id_raw.is_empty()));
+                // Use only trailer_attached flag so phantom trailers cannot trigger
+                let is_attached = attached_flag == 1;
 
                 if is_attached {
                     let id = if id_raw.is_empty() {
@@ -800,17 +840,14 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                         chain_type: read_cstr(&raw.trailer_chain_type[i]),
                         license_plate: read_cstr(&raw.trailer_plate[i]),
                         damage: wear,
-                        cargo_damage: (raw.job_cargo_damage.max(raw.trailer_wear_chassis[i])) * 100.0,
+                        cargo_damage: raw.job_cargo_damage * 100.0,
                     });
                 }
             }
         }
 
         Ok(TelemetryData {
-            timestamp: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
+            timestamp: now_secs,
             game: GameInfo {
                 connected: raw.sdk_active == 1,
                 paused: raw.paused == 1,
@@ -920,28 +957,25 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                 },
             },
             trailer: trailers,
-            job: {
-                let is_bus_session = raw.bus_job_active == 1
-                    || (raw.bus.valid == 1 && raw.bus.job_completed == 0 && raw.bus.job_cancelled == 0 && (raw.bus.stages_count > 0 || raw.bus.source_entering_passengers_planned > 0 || raw.bus.source_stop.name[0] != 0));
-                let is_bus_event = raw.bus_job_event != 0;
-                let is_truck_active = raw.job_active == 1;
-                let is_truck_event = raw.job_event != 0;
-
-                let has_active_job = is_truck_active || is_bus_session;
-                let has_job_event = is_truck_event || is_bus_event;
+            job_type: visible_type,
+            job: if job_still_visible {
+                let raw_cargo_name = read_cstr(&raw.job_cargo_name);
+                let raw_cargo_id = read_cstr(&raw.job_cargo_id);
+                let is_bus = is_bus_session_resolved;
+                let has_active_job = job_type != JobType::None;
+                let has_job_event = if is_bus { raw.bus_job_event != 0 } else { raw.job_event != 0 };
 
                 if has_active_job || has_job_event {
-                    let raw_cargo_name = read_cstr(&raw.job_cargo_name);
-                    let raw_cargo_id = read_cstr(&raw.job_cargo_id);
-                    let is_bus = is_bus_session || is_bus_event || raw.bus_job_active == 1 || raw_cargo_name == "Passengers" || raw_cargo_id == "passengers";
                     let cargo_name = if is_bus {
                         "Passengers".to_string()
-                    } else if !raw_cargo_name.is_empty() {
+                    } else if !raw_cargo_name.is_empty() && raw_cargo_name != "Passengers" {
                         raw_cargo_name
+                    } else if !raw_cargo_id.is_empty() && raw_cargo_id != "passengers" {
+                        raw_cargo_id.replace('_', " ")
                     } else {
                         "Cargo".to_string()
                     };
-                    let cargo_id = if is_bus && raw_cargo_id.is_empty() { "passengers".to_string() } else { raw_cargo_id };
+                    let cargo_id = if is_bus { "passengers".to_string() } else { raw_cargo_id };
 
                     let cargo_mass = if is_bus {
                         let pax = if raw.bus.valid == 1 && raw.bus.source_entering_passengers_planned > 0 {
@@ -986,7 +1020,7 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                     };
                     let revenue = raw.job_revenue;
 
-                    let cargo_event = if has_active_job && !has_job_event {
+                    let cargo_event = if has_active_job {
                         0
                     } else if is_bus && raw.bus_job_event != 0 {
                         raw.bus_job_event
@@ -1011,15 +1045,15 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                     };
 
                     Some(JobInfo {
-                        active: has_active_job && !has_job_event,
+                        active: has_active_job,
                         cargo: cargo_name,
                         cargo_id,
                         source,
                         destination,
                         distance_km: raw.job_distance_driven_km, // Map precision distance
                         income,
-                        cargo_damage: if is_bus { 0.0 } else { (raw.job_cargo_damage_initial.max(raw.job_cargo_damage).max(raw.trailer_wear_chassis[0])) * 100.0 },
-                        cargo_damage_live: if is_bus { 0.0 } else { (raw.job_cargo_damage.max(raw.trailer_wear_chassis[0])) * 100.0 },
+                        cargo_damage: if is_bus { 0.0 } else { (raw.job_cargo_damage_initial.max(raw.job_cargo_damage)) * 100.0 },
+                        cargo_damage_live: if is_bus { 0.0 } else { raw.job_cargo_damage * 100.0 },
                         cargo_mass,
                         cargo_event,
                         cargo_accessory_id: if is_bus { "".into() } else { read_cstr(&raw.cargo_accessory_id) },
@@ -1034,10 +1068,13 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                 } else {
                     None
                 }
+            } else {
+                None
             },
-            bus_job: if raw.bus.valid == 1 {
-                Some(BusJobInfo {
-                    active: raw.bus_job_active == 1 || (raw.bus.job_completed == 0 && raw.bus.job_cancelled == 0 && (raw.bus.stages_count > 0 || raw.bus.source_entering_passengers_planned > 0 || raw.bus.source_stop.name[0] != 0)),
+            bus_job: if job_still_visible && is_bus_session_resolved {
+                if raw.bus.valid == 1 {
+                    Some(BusJobInfo {
+                        active: job_type == JobType::Coach,
                     valid: true,
                     event: raw.bus_job_event,
                     finished_count: raw.bus_jobs_finished_count,
@@ -1058,9 +1095,9 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                     passengers_leaving_planned: raw.bus.destination_leaving_passengers_planned,
                     passenger_satisfaction: if raw.bus.passenger_satisfaction > 0.0 { raw.bus.passenger_satisfaction } else { raw.passenger_satisfaction },
                 })
-            } else if raw.bus_job_active == 1 || raw.bus_job_event != 0 || raw.passengers_entering_planned > 0 || raw.source_stop_name[0] != 0 {
+            } else if job_still_visible && is_bus_session_resolved && (raw.bus_job_active == 1 || raw.bus_job_event != 0 || raw.passengers_entering_planned > 0 || raw.source_stop_name[0] != 0) {
                 Some(BusJobInfo {
-                    active: raw.bus_job_active == 1,
+                    active: job_type == JobType::Coach,
                     valid: false,
                     event: raw.bus_job_event,
                     finished_count: raw.bus_jobs_finished_count,
@@ -1081,11 +1118,15 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                     passengers_leaving_planned: raw.passengers_leaving_planned,
                     passenger_satisfaction: if raw.passenger_satisfaction > 0.0 { raw.passenger_satisfaction } else { raw.bus.passenger_satisfaction },
                 })
+                } else {
+                    None
+                }
             } else {
                 None
             },
             events: EventSummary {
                 job_finished_count: raw.job_finished_count,
+                bus_jobs_finished_count: raw.bus_jobs_finished_count,
                 last_ferry_source_id: read_cstr(&raw.last_ferry_source_id),
                 last_ferry_target_id: read_cstr(&raw.last_ferry_target_id),
                 last_train_source_id: read_cstr(&raw.last_train_source_id),
@@ -1101,7 +1142,13 @@ pub fn get_telemetry_data() -> Result<TelemetryData, String> {
                 fuel_count: raw.event_fuel_count,
                 repair_count: raw.event_repair_count,
                 last_refuel_amount: raw.last_refuel_amount,
-                job_event: if raw.job_active == 1 || raw.bus_job_active == 1 { 0 } else if raw.bus_job_event != 0 { raw.bus_job_event } else { raw.job_event },
+                job_event: if !job_still_visible || job_type != JobType::None {
+                    0
+                } else if is_bus_session_resolved {
+                    raw.bus_job_event
+                } else {
+                    raw.job_event
+                },
             },
         })
     }

@@ -15,7 +15,7 @@ export function TelemetryProvider({ children }: { children: React.ReactNode }) {
   const isOverlay = typeof window !== 'undefined' && window.location.href.includes('/overlay');
   const { user, isApproved } = useAuth();
   const telemetry = useTelemetry();
-  const logger = useAutoJobLogger(!isOverlay);
+  const logger = useAutoJobLogger(!isOverlay, telemetry);
   const queryClient = useQueryClient();
 
   const { saveJobLocally, syncJobsToSupabase } = useLocalDb();

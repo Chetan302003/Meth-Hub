@@ -14,7 +14,10 @@ export interface AuraPlacement {
   roll: number;
 }
 
+export type JobType = 'none' | 'truck' | 'coach';
+
 export interface TelemetryData {
+  jobType: JobType;
   busJob?: any;
   game: {
     connected: boolean;
@@ -125,6 +128,7 @@ export interface TelemetryData {
   } | null;
   events: {
     delivered: number;
+    busDelivered?: number;
     cancelled: number;
     fined: number;
     fineAmount: number;
@@ -159,6 +163,7 @@ const defaultTelemetry: TelemetryData = {
     },
   },
   trailer: [],
+  jobType: 'none',
   job: null,
   events: { delivered: 0, cancelled: 0, fined: 0, fineAmount: 0, toll: 0, tollAmount: 0, jobEvent: 0, ferryAmount: 0, trainAmount: 0, fuelAmount: 0, repairAmount: 0 },
   timestamp: 0,
@@ -169,9 +174,12 @@ export function useTelemetry() {
   const [data, setData] = useState<TelemetryData>(defaultTelemetry);
   const [connected, setConnected] = useState(false);
   const [raw, setRaw] = useState<any>(null);
+  const prevRawSerializedRef = useRef<string>('');
+  const lastParseErrorTimeRef = useRef<number>(0);
 
-  const parseTelemetryResponse = useCallback((rawObj: any): TelemetryData => {
+  const parseTelemetryResponse = useCallback((rawObj: any): TelemetryData | null => {
     try {
+      if (!rawObj || !rawObj.game || !rawObj.truck) return null;
       return {
         game: {
           connected: rawObj.game.connected,
@@ -208,15 +216,15 @@ export function useTelemetry() {
             avgFuelConsumption: rawObj.truck.avgFuelConsumption ?? rawObj.truck.dash?.fuelAvgConsumption ?? rawObj.truck.dash?.avgFuelConsumption ?? 0,
           },
           lights: {
-            lowBeam: rawObj.truck.lights.lowBeam,
-            highBeam: rawObj.truck.lights.highBeam,
+            lowBeam: Boolean(rawObj.truck.lights?.lowBeam),
+            highBeam: Boolean(rawObj.truck.lights?.highBeam),
             parking: rawObj.truck.lights?.parking ?? false,
-            beacon: rawObj.truck.lights.beacon || false,
-            hazard: rawObj.truck.lights.hazard || false,
-            lblinker: rawObj.truck.lights.lblinker,
-            rblinker: rawObj.truck.lights.rblinker,
-            auxFront: rawObj.truck.lights.auxFront || 0,
-            auxRoof: rawObj.truck.lights.auxRoof || 0,
+            beacon: rawObj.truck.lights?.beacon || false,
+            hazard: rawObj.truck.lights?.hazard || false,
+            lblinker: Boolean(rawObj.truck.lights?.lblinker),
+            rblinker: Boolean(rawObj.truck.lights?.rblinker),
+            auxFront: rawObj.truck.lights?.auxFront || 0,
+            auxRoof: rawObj.truck.lights?.auxRoof || 0,
           },
           inputs: {
             steering: rawObj.truck.inputs?.steering || 0,
@@ -260,8 +268,7 @@ export function useTelemetry() {
           const rawTrailerData = rawObj.trailer ?? rawObj.trailers ?? rawObj.truck?.trailer ?? rawObj.truck?.trailers ?? [];
           const trailerArray = Array.isArray(rawTrailerData) ? rawTrailerData : [rawTrailerData];
 
-          return trailerArray.filter(t => t && typeof t === 'object').map((t: any, idx: number) => {
-            if (idx === 0) console.debug('Titan SDK: Trailer Normalization:', t);
+          return trailerArray.filter(t => t && typeof t === 'object').map((t: any) => {
             return {
               attached: t.attached ?? t.connected ?? t.isAttached ?? false,
               id: t.id ?? t.trailerId ?? t.trailer_id ?? t.accessoryId ?? t.accessory_id ?? t.licensePlate ?? t.license_plate ?? 'none',
@@ -275,15 +282,20 @@ export function useTelemetry() {
           });
         })(),
         job: rawObj.job ? {
-          active: rawObj.job.active,
-          cargo: rawObj.job.cargo,
-          cargoId: rawObj.job.cargoId,
-          source: rawObj.job.source,
-          destination: rawObj.job.destination,
+          active: Boolean(rawObj.job.active),
+          cargo: rawObj.job.cargo || 'Cargo',
+          cargoId: rawObj.job.cargoId || '',
+          source: rawObj.job.source || '',
+          destination: rawObj.job.destination || '',
           distanceKm: rawObj.job.distanceKm ?? rawObj.job.distance_km ?? 0,
-          income: rawObj.job.income,
+          income: rawObj.job.income ?? 0,
           plannedDistance: rawObj.job.plannedDistance ?? rawObj.job.planned_distance ?? 0,
-          progress: rawObj.job.cargoDamageLive ?? rawObj.job.cargoDamage ?? rawObj.job.cargo_damage ?? rawObj.job.liveDamage ?? 0,
+          progress: (() => {
+            const planned = rawObj.job.plannedDistance ?? rawObj.job.planned_distance ?? 0;
+            const navKm = (rawObj.truck.navigation?.distance || 0) / 1000;
+            if (planned <= 0 || navKm <= 0) return 0;
+            return Math.min(100, Math.max(0, ((planned - navKm) / planned) * 100));
+          })(),
           cargoDamage: rawObj.job.cargoDamage ?? rawObj.job.cargo_damage ?? 0,
           cargoDamageLive: rawObj.job.cargoDamageLive ?? rawObj.job.cargo_damage_live ?? rawObj.job.liveDamage ?? 0,
           cargoMass: rawObj.job.cargoMass || 0,
@@ -299,6 +311,7 @@ export function useTelemetry() {
         } : null,
         events: {
           delivered: rawObj.events?.jobFinishedCount ?? rawObj.events?.delivered ?? 0,
+          busDelivered: rawObj.events?.busJobsFinishedCount ?? rawObj.busJob?.finishedCount ?? 0,
           cancelled: rawObj.events?.jobCancelledCount ?? rawObj.events?.cancelled ?? 0,
           fined: rawObj.events?.fineCount ?? rawObj.events?.fined ?? 0,
           fineAmount: rawObj.events?.fineAmount ?? rawObj.events?.fine_amount ?? 0,
@@ -313,11 +326,16 @@ export function useTelemetry() {
           repairAmount: rawObj.events?.repairAmount ?? rawObj.events?.repairCost ?? 0,
         },
         timestamp: rawObj.timestamp,
+        jobType: (rawObj.jobType ?? 'none') as JobType,
         busJob: rawObj.busJob ?? rawObj.bus_job ?? null,
       };
     } catch (err) {
-      console.error('Titan Omega Hook Parser Error:', err);
-      return defaultTelemetry;
+      const now = Date.now();
+      if (now - lastParseErrorTimeRef.current > 5000) {
+        lastParseErrorTimeRef.current = now;
+        console.error('Titan Omega Hook Parser Error:', err);
+      }
+      return null;
     }
   }, []);
 
@@ -325,53 +343,71 @@ export function useTelemetry() {
     if (!isTauri()) return;
     let isMounted = true;
     let timerId: ReturnType<typeof setTimeout>;
+    let wasConnected = false;
 
     const poll = async () => {
       if (!isMounted) return;
       try {
         const rawObj = await invoke<any>('get_telemetry_data');
-        setRaw(rawObj);
-        if (rawObj.game?.connected) {
-          setData(parseTelemetryResponse(rawObj));
-          setConnected(true);
+        if (rawObj?.game?.connected) {
+          const serialized = JSON.stringify(rawObj);
+          if (serialized !== prevRawSerializedRef.current || !wasConnected) {
+            prevRawSerializedRef.current = serialized;
+            setRaw(rawObj);
+            const parsed = parseTelemetryResponse(rawObj);
+            if (parsed) {
+              setData(parsed);
+            }
+          }
+          if (!wasConnected) {
+            wasConnected = true;
+            setConnected(true);
+          }
           timerId = setTimeout(poll, 100);
         } else {
-          setData((prev) => ({
-            ...prev,
-            game: {
-              ...prev.game,
-              connected: false,
-              paused: false,
-              focused: false,
-            },
-            truck: {
-              ...prev.truck,
-              dash: {
-                ...prev.truck.dash,
-                speed: 0,
-                rpm: 0,
-                gear: 0,
-                displayedGear: 0,
+          if (wasConnected) {
+            wasConnected = false;
+            prevRawSerializedRef.current = '';
+            setRaw(rawObj);
+            setData((prev) => ({
+              ...prev,
+              game: {
+                ...prev.game,
+                connected: false,
+                paused: false,
+                focused: false,
               },
-              inputs: {
-                ...prev.truck.inputs,
-                throttle: 0,
-                brake: 0,
-                clutch: 0,
-                cruiseControl: false,
+              truck: {
+                ...prev.truck,
+                dash: {
+                  ...prev.truck.dash,
+                  speed: 0,
+                  rpm: 0,
+                  gear: 0,
+                  displayedGear: 0,
+                },
+                inputs: {
+                  ...prev.truck.inputs,
+                  throttle: 0,
+                  brake: 0,
+                  clutch: 0,
+                  cruiseControl: false,
+                },
               },
-            },
-            timestamp: Date.now(),
-          }));
-          setConnected(false);
+              timestamp: Date.now(),
+            }));
+            setConnected(false);
+          }
           timerId = setTimeout(poll, 2000);
-
         }
       } catch (err) {
         if (!String(err).includes('OpenFileMapping failed')) {
           console.error('Titan Omega: Telemetry polling failed:', err);
         }
-        setConnected(false);
+        if (wasConnected) {
+          wasConnected = false;
+          setConnected(false);
+        }
         timerId = setTimeout(poll, 5000);
       }
     };
@@ -383,18 +419,22 @@ export function useTelemetry() {
   return {
     data,
     connected,
-    isJobActive: !!(data.job?.active || data.busJob?.active),
+    isJobActive: data.jobType !== 'none' && Boolean(data.job?.active),
     raw: raw // Explicitly return the full raw buffer for the SDK viewer
   };
 }
 
-export function useAutoJobLogger(enabled = true) {
-  const { user } = useAuth();
-  const { data, connected, isJobActive } = useTelemetry();
+export function useAutoJobLogger(
+  enabled = true,
+  sharedTelemetry?: { data: TelemetryData; connected: boolean; isJobActive: boolean }
+) {
+  if (!sharedTelemetry) {
+    throw new Error('useAutoJobLogger requires sharedTelemetry from TelemetryProvider');
+  }
+  const { data, connected, isJobActive } = sharedTelemetry;
   const [pendingJob, setPendingJob] = useState<TelemetryData['job'] | null>(null);
   const [startOdometer, setStartOdometer] = useState<number | null>(null);
   const [drivenDistance, setDrivenDistance] = useState<number>(0);
-  const [startFuel, setStartFuel] = useState<number | null>(null); // Kept for reference
   const [accumulatedFuel, setAccumulatedFuel] = useState<number>(0);
   const prevFuelTrackRef = useRef<number | null>(null);
   const [stickyPlannedDistance, setStickyPlannedDistance] = useState<number>(0);
@@ -406,19 +446,22 @@ export function useAutoJobLogger(enabled = true) {
   const jobIdRef = useRef<string | null>(null);
   const lastLoggedJobIdRef = useRef<string | null>(null);
   const lastFinishedJobKeyRef = useRef<string | null>(null);
-  const loggingTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const loggingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevTruckBrandRef = useRef<string>('');
   const prevTruckNameRef = useRef<string>('');
-  const [startEvents, setStartEvents] = useState<{ delivered: number; cancelled: number } | null>(null);
+  const [startEvents, setStartEvents] = useState<{ delivered: number; busDelivered: number; cancelled: number } | null>(null);
   const [jobStartedAt, setJobStartedAt] = useState<string | null>(null);
+  const [jobEndedAt, setJobEndedAt] = useState<string | null>(null);
   const [finalStatusOverride, setFinalStatusOverride] = useState<'delivered' | 'cancelled' | null>(null);
-  const lastDiscordJobId = useRef<string | null>(null);
+  const jobTypeRef = useRef<'truck' | 'coach' | null>(null);
   const latestJobRef = useRef<TelemetryData['job'] | null>(null);
   const wasDisconnectedRef = useRef(false);
   const reconnectCountRef = useRef(0);
   const prevConnectedRef = useRef(connected);
   const jobMissingSinceRef = useRef<number | null>(null);
 
+  const [usedFerryOrTrain, setUsedFerryOrTrain] = useState(false);
+  const [teleportDetected, setTeleportDetected] = useState(false);
   const usedFerryOrTrainRef = useRef(false);
   const startFerryAmount = useRef(0);
   const startTrainAmount = useRef(0);
@@ -429,6 +472,58 @@ export function useAutoJobLogger(enabled = true) {
   const ferryDistanceRef = useRef<number>(0);
   const actualDrivenDistanceRef = useRef<number>(0);
   const movingFuelTrackRef = useRef<number>(0);
+
+  const resetJobState = useCallback(() => {
+    if (loggingTimerRef.current) {
+      clearTimeout(loggingTimerRef.current);
+      loggingTimerRef.current = null;
+    }
+    setIsLogging(false);
+    setStartOdometer(null);
+    setAccumulatedFuel(0);
+    prevFuelTrackRef.current = null;
+    setPendingJob(null);
+    setJobId(null);
+    jobIdRef.current = null;
+    setStartEvents(null);
+    setJobStartedAt(null);
+    setJobEndedAt(null);
+    setFinalStatusOverride(null);
+    jobTypeRef.current = null;
+    latestJobRef.current = null;
+    wasDisconnectedRef.current = false;
+    reconnectCountRef.current = 0;
+    liveOdometerRef.current = 0;
+    startOdometerRef.current = null;
+    ferryDistanceRef.current = 0;
+    actualDrivenDistanceRef.current = 0;
+    setDrivenDistance(0);
+    usedFerryOrTrainRef.current = false;
+    teleportDetectedRef.current = false;
+    setUsedFerryOrTrain(false);
+    setTeleportDetected(false);
+  }, []);
+
+  const scheduleJobReset = useCallback(() => {
+    if (loggingTimerRef.current) {
+      clearTimeout(loggingTimerRef.current);
+    }
+    loggingTimerRef.current = setTimeout(() => {
+      resetJobState();
+    }, 5000);
+  }, [resetJobState]);
+
+  useEffect(() => {
+    if (!enabled) {
+      resetJobState();
+    }
+    return () => {
+      if (loggingTimerRef.current) {
+        clearTimeout(loggingTimerRef.current);
+        loggingTimerRef.current = null;
+      }
+    };
+  }, [enabled, resetJobState]);
 
   // Track start/end of jobs
   useEffect(() => {
@@ -451,9 +546,31 @@ export function useAutoJobLogger(enabled = true) {
       jobMissingSinceRef.current = Date.now();
     }
 
+    // Clear finished job key once no job is active and logging has settled, allowing identical repeat jobs
+    if (!isJobActive && !pendingJob && !isLogging && lastFinishedJobKeyRef.current) {
+      lastFinishedJobKeyRef.current = null;
+    }
+
+    const isJobDifferent = (prevJob: NonNullable<TelemetryData['job']>, nextJob: NonNullable<TelemetryData['job']>): boolean => {
+      if (jobTypeRef.current !== null && data.jobType !== 'none' && jobTypeRef.current !== data.jobType) {
+        return true;
+      }
+      if (nextJob.source && nextJob.destination && prevJob.source && prevJob.destination) {
+        if (prevJob.source !== nextJob.source || prevJob.destination !== nextJob.destination) {
+          return true;
+        }
+      } else if (nextJob.cargoId && prevJob.cargoId && prevJob.cargoId !== nextJob.cargoId) {
+        return true;
+      }
+      if (nextJob.cargo && prevJob.cargo && nextJob.cargo !== prevJob.cargo) {
+        return true;
+      }
+      return false;
+    };
+
     // START: Job detected - Make it sticky if the cargo is the same
     if (isJobActive && data.job) {
-      const currentJobKey = `${data.job.source}_${data.job.destination}_${data.job.cargo || data.job.cargoId}`;
+      const currentJobKey = `${data.jobType}_${data.job.source}_${data.job.destination}_${data.job.cargo || data.job.cargoId}`;
       if (lastFinishedJobKeyRef.current && currentJobKey === lastFinishedJobKeyRef.current) {
         // Do not treat lingering finished cargo as a new job!
         return;
@@ -462,34 +579,24 @@ export function useAutoJobLogger(enabled = true) {
         lastFinishedJobKeyRef.current = null;
       }
 
-      // Fix for TruckersMP Job Dispatcher: Rely on source/dest/cargo instead of just cargoId
-      // because TMP's new dispatcher sometimes fluctuates or blanks the cargoId.
-      let isNewCargo = false;
-      if (pendingJob && data.job) {
-        // If we have source/destination, use them as primary keys (more stable than cargoId)
-        if (data.job.source && data.job.destination && pendingJob.source && pendingJob.destination) {
-          isNewCargo = pendingJob.source !== data.job.source || pendingJob.destination !== data.job.destination;
-        } else if (data.job.cargoId && pendingJob.cargoId) {
-          isNewCargo = pendingJob.cargoId !== data.job.cargoId;
-        }
-        if (data.job.cargo && pendingJob.cargo && data.job.cargo !== pendingJob.cargo) {
-          isNewCargo = true;
-        }
-        // If one is missing details, don't assume it's a "new" cargo yet to prevent double-logging
-      } else if (!pendingJob && data.job) {
-        isNewCargo = true;
-      }
+      const isNewCargo = pendingJob ? isJobDifferent(pendingJob, data.job) : true;
+      const brandChanged = Boolean(data.truck.brand) && prevTruckBrandRef.current !== '' && data.truck.brand !== prevTruckBrandRef.current;
+      const nameChanged = Boolean(data.truck.name) && prevTruckNameRef.current !== '' && data.truck.name !== prevTruckNameRef.current;
+      const isNewTruck = brandChanged || nameChanged;
 
-      const brandChanged = prevTruckBrandRef.current !== '' && data.truck.brand !== prevTruckBrandRef.current;
-      const nameChanged = prevTruckNameRef.current !== '' && data.truck.name !== prevTruckNameRef.current;
-      const odomJumped = prevOdometerRef.current !== null && Math.abs(data.truck.dash.odometer - prevOdometerRef.current) > 50;
-      const isNewTruck = brandChanged || nameChanged || odomJumped;
+      // If an unlogged job is still pending and cargo swapped, let the END block below log it first
+      const shouldDeferForPreviousLog = Boolean(pendingJob && isNewCargo && !isLogging);
 
-      if (!startOdometer || isNewCargo || isNewTruck) {
-        // Force-close previous job's logging window if still active (back-to-back jobs)
+      if (!shouldDeferForPreviousLog && (startOdometer === null || isNewCargo || isNewTruck)) {
+        // Force-close previous job's logging window & cancel its 5s timer on back-to-back jobs
+        if (loggingTimerRef.current) {
+          clearTimeout(loggingTimerRef.current);
+          loggingTimerRef.current = null;
+        }
         if (isLogging) {
           setIsLogging(false);
           setFinalStatusOverride(null);
+          setJobEndedAt(null);
         }
 
         wasDisconnectedRef.current = false;
@@ -497,6 +604,8 @@ export function useAutoJobLogger(enabled = true) {
 
         usedFerryOrTrainRef.current = false;
         teleportDetectedRef.current = false;
+        setUsedFerryOrTrain(false);
+        setTeleportDetected(false);
         ferryDistanceRef.current = 0;
         startFerryAmount.current = data.events.ferryAmount || 0;
         startTrainAmount.current = data.events.trainAmount || 0;
@@ -512,11 +621,10 @@ export function useAutoJobLogger(enabled = true) {
         setJobId(newJobId);
 
         setStartOdometer(data.truck.dash.odometer);
-        setStartFuel(data.truck.dash.fuel);
         setAccumulatedFuel(0);
         prevFuelTrackRef.current = data.truck.dash.fuel;
-        prevTruckBrandRef.current = data.truck.brand;
-        prevTruckNameRef.current = data.truck.name;
+        if (data.truck.brand) prevTruckBrandRef.current = data.truck.brand;
+        if (data.truck.name) prevTruckNameRef.current = data.truck.name;
 
         const initialPlanned = data.job.plannedDistance > 0
           ? data.job.plannedDistance
@@ -533,57 +641,30 @@ export function useAutoJobLogger(enabled = true) {
 
         setStartEvents({
           delivered: data.events.delivered || 0,
+          busDelivered: data.events.busDelivered || 0,
           cancelled: data.events.cancelled || 0,
         });
-        const startedAt = new Date().toISOString();
-        setJobStartedAt(startedAt);
+        setJobStartedAt(new Date().toISOString());
+        setJobEndedAt(null);
+        jobTypeRef.current = data.jobType !== 'none' ? data.jobType : null;
 
         setPendingJob(data.job);
         console.log(' Titan Omega: New Job Detected or Cargo Changed.');
-      } else {
+      } else if (!shouldDeferForPreviousLog) {
         // Continuous tracking while job is active
 
         // If sticky planned distance locked at 0 while GPS was calculating, wait for it to populate
-        let currentPlanned = stickyPlannedDistance;
         if (stickyPlannedDistance === 0) {
           const gpsDist = data.truck.navigation.distance / 1000;
           if (data.job.plannedDistance > 0) {
             setStickyPlannedDistance(data.job.plannedDistance);
-            currentPlanned = data.job.plannedDistance;
           } else if (gpsDist > 0) {
             setStickyPlannedDistance(gpsDist);
-            currentPlanned = gpsDist;
           }
         }
 
-        // Delay webhook until GPS actually establishes the route to prevent "0 km (Planned)"
-        if (currentPlanned > 0 && jobIdRef.current && user?.user_metadata?.username && lastDiscordJobId.current !== jobIdRef.current) {
-          lastDiscordJobId.current = jobIdRef.current;
-          const avatarUrl = user.user_metadata.avatar_url || "https://i.ibb.co/wNRBF3zj/logo-png.png";
-
-          trackEvent('job_started', {
-            job_id: jobIdRef.current,
-            origin: data.job.source,
-            destination: data.job.destination
-          });
-
-          sendDiscordWebhook('job_started', {
-            username: user.user_metadata.username,
-            avatar_url: avatarUrl,
-            job_id: jobIdRef.current,
-            origin_city: data.job.source,
-            destination_city: data.job.destination,
-            planned_distance_km: currentPlanned,
-            cargo_weight: Number((data.job.cargoMass / 1000).toFixed(2)),
-            cargo_type: data.job.cargo,
-            truck_name: `${data.truck.brand} ${data.truck.name}`,
-            started_at: jobStartedAt || new Date().toISOString()
-          });
-        }
-
         if (prevFuelTrackRef.current !== null && data.truck.dash.fuel !== undefined && data.truck.dash.fuel < prevFuelTrackRef.current) {
-          // If fuel went down, add difference
-          const consumed = prevFuelTrackRef.current! - data.truck.dash.fuel;
+          const consumed = prevFuelTrackRef.current - data.truck.dash.fuel;
           setAccumulatedFuel(prev => prev + consumed);
           if (data.truck.dash.speed > 0) {
             movingFuelTrackRef.current += consumed;
@@ -598,21 +679,25 @@ export function useAutoJobLogger(enabled = true) {
           latestJobRef.current = data.job;
         }
 
-        // Ferry/train detection (Bug #8 secondary check)
+        // Ferry/train detection
         const ferryDeltaLive = (data.events.ferryAmount || 0) - startFerryAmount.current;
         const trainDeltaLive = (data.events.trainAmount || 0) - startTrainAmount.current;
-        if (ferryDeltaLive > 0 || trainDeltaLive > 0) {
+        if ((ferryDeltaLive > 0 || trainDeltaLive > 0) && !usedFerryOrTrainRef.current) {
           usedFerryOrTrainRef.current = true;
+          setUsedFerryOrTrain(true);
         }
 
-        // Track actual driven distance, perfectly ignoring teleports and ferry gaps
+        // Track actual driven distance, ignoring teleports and ferry gaps
         if (prevOdometerRef.current !== null) {
           const odometerDelta = data.truck.dash.odometer - prevOdometerRef.current;
           if (odometerDelta > 0 && odometerDelta < 50) {
             actualDrivenDistanceRef.current += odometerDelta;
             setDrivenDistance(actualDrivenDistanceRef.current);
           } else if (Math.abs(odometerDelta) >= 50) {
-            teleportDetectedRef.current = true;
+            if (!teleportDetectedRef.current) {
+              teleportDetectedRef.current = true;
+              setTeleportDetected(true);
+            }
             console.log('Titan Omega: Teleport detected. Odometer jump:', odometerDelta, 'km');
           }
         }
@@ -627,7 +712,10 @@ export function useAutoJobLogger(enabled = true) {
     // 1. DELIVERED: jobFinishedCount increments OR jobEvent === 1
     // 2. CANCELLED: jobEvent === 2 OR The tracked job disappears
     if (pendingJob && startEvents && !isLogging) {
-      const deliveredInc = (data.events.delivered || 0) > startEvents.delivered && data.events.jobEvent !== 2;
+      const truckDeliveredInc = (data.events.delivered || 0) > startEvents.delivered;
+      const busDeliveredInc = (jobTypeRef.current ?? data.jobType) === 'coach'
+        && (data.events.busDelivered || 0) > startEvents.busDelivered;
+      const deliveredInc = (truckDeliveredInc || busDeliveredInc) && data.events.jobEvent !== 2;
       const isEventDelivered = data.events.jobEvent === 1 && !isJobActive;
       const isEventCancelled = data.events.jobEvent === 2 && !isJobActive;
 
@@ -638,63 +726,34 @@ export function useAutoJobLogger(enabled = true) {
         && !isJobActive
         && jobMissingSinceRef.current !== null
         && (Date.now() - jobMissingSinceRef.current) >= 3000;
-      const cargoSwapped = isJobActive && data.job && data.job.cargoId !== pendingJob.cargoId;
+      const cargoSwapped = Boolean(isJobActive && data.job && isJobDifferent(pendingJob, data.job));
 
       if (isDelivery) {
-        // Genuine delivery confirmed by game engine or job event
         console.log(' Titan Omega: Engine Job Completion Signal Detected. (Delivered)');
-        const finishedKey = `${pendingJob.source}_${pendingJob.destination}_${pendingJob.cargo || pendingJob.cargoId}`;
+        const finishedKey = `${jobTypeRef.current ?? data.jobType}_${pendingJob.source}_${pendingJob.destination}_${pendingJob.cargo || pendingJob.cargoId}`;
         lastFinishedJobKeyRef.current = finishedKey;
         lastLoggedJobIdRef.current = jobIdRef.current;
+        setJobEndedAt(new Date().toISOString());
         setIsLogging(true);
         setFinalStatusOverride('delivered');
-
-        if (loggingTimerRef.current) {
-          clearTimeout(loggingTimerRef.current);
-        }
-        loggingTimerRef.current = setTimeout(() => {
-          setIsLogging(false);
-          setStartOdometer(null);
-          setStartFuel(null);
-          setAccumulatedFuel(0);
-          prevFuelTrackRef.current = null;
-          setPendingJob(null);
-          setJobId(null);
-          jobIdRef.current = null;
-          setStartEvents(null);
-          setJobStartedAt(null);
-          setFinalStatusOverride(null);
-          latestJobRef.current = null;
-          wasDisconnectedRef.current = false;
-          reconnectCountRef.current = 0;
-          liveOdometerRef.current = 0;
-          startOdometerRef.current = null;
-          ferryDistanceRef.current = 0;
-          actualDrivenDistanceRef.current = 0;
-          setDrivenDistance(0);
-          usedFerryOrTrainRef.current = false;
-          teleportDetectedRef.current = false;
-          loggingTimerRef.current = null;
-        }, 5000);
+        scheduleJobReset();
       } else if (isEventCancelled || jobDisappeared || cargoSwapped) {
-        // Check for TruckersMP dropped delivery bug
-        const drivenDist = startOdometer ? data.truck.dash.odometer - startOdometer : 0;
+        const drivenDist = startOdometer !== null ? data.truck.dash.odometer - startOdometer : 0;
         let pDist = stickyPlannedDistance || pendingJob.plannedDistance || 0;
         if (pDist === 0 && data.truck.navigation.distance > 0) {
           pDist = data.truck.navigation.distance / 1000;
         }
 
-        // Ferry jobs: exempt from 90% check (odometer doesn't tick during ferry)
-        // Teleport jobs: distance unreliable, also exempt
         const isLikelyBuggedDelivery = !isEventCancelled && (
           usedFerryOrTrainRef.current ||
           teleportDetectedRef.current ||
           (drivenDist > 0 && pDist > 0 && (drivenDist >= pDist * 0.9))
         );
 
-        const finishedKey = `${pendingJob.source}_${pendingJob.destination}_${pendingJob.cargo || pendingJob.cargoId}`;
+        const finishedKey = `${jobTypeRef.current ?? data.jobType}_${pendingJob.source}_${pendingJob.destination}_${pendingJob.cargo || pendingJob.cargoId}`;
         lastFinishedJobKeyRef.current = finishedKey;
         lastLoggedJobIdRef.current = jobIdRef.current;
+        setJobEndedAt(new Date().toISOString());
 
         if (isLikelyBuggedDelivery) {
           console.log(' Titan Omega: Job Disappearance but Distance Match. Assuming Delivered (TMP Drop)');
@@ -705,37 +764,10 @@ export function useAutoJobLogger(enabled = true) {
           setIsLogging(true);
           setFinalStatusOverride('cancelled');
         }
-
-        if (loggingTimerRef.current) {
-          clearTimeout(loggingTimerRef.current);
-        }
-        loggingTimerRef.current = setTimeout(() => {
-          setIsLogging(false);
-          setStartOdometer(null);
-          setStartFuel(null);
-          setAccumulatedFuel(0);
-          prevFuelTrackRef.current = null;
-          setPendingJob(null);
-          setJobId(null);
-          jobIdRef.current = null;
-          setStartEvents(null);
-          setJobStartedAt(null);
-          setFinalStatusOverride(null);
-          latestJobRef.current = null;
-          wasDisconnectedRef.current = false;
-          reconnectCountRef.current = 0;
-          liveOdometerRef.current = 0;
-          startOdometerRef.current = null;
-          ferryDistanceRef.current = 0;
-          actualDrivenDistanceRef.current = 0;
-          setDrivenDistance(0);
-          usedFerryOrTrainRef.current = false;
-          teleportDetectedRef.current = false;
-          loggingTimerRef.current = null;
-        }, 5000);
+        scheduleJobReset();
       }
     }
-  }, [enabled, user, connected, stickyPlannedDistance, jobStartedAt, finalStatusOverride, isJobActive, data.truck.dash.odometer, data.truck.navigation.distance, data.job, pendingJob, data.job?.cargoId, data.truck.brand, data.truck.name, startOdometer, jobId, data.truck.dash.fuel, data.events, startExpenses, startEvents, isLogging]);
+  }, [enabled, connected, stickyPlannedDistance, isJobActive, data.truck.dash.odometer, data.truck.dash.speed, data.truck.navigation.distance, data.job, pendingJob, data.truck.brand, data.truck.name, startOdometer, data.truck.dash.fuel, data.events, startEvents, isLogging, scheduleJobReset]);
 
   const prepareJobData = useCallback(() => {
     // Priority: Live Data -> Final Cached Snapshot -> Original Padding Snapshot
@@ -749,12 +781,12 @@ export function useAutoJobLogger(enabled = true) {
     let driven = actualDrivenDistanceRef.current;
 
     // Failsafe fallback if for some reason the accumulator didn't tick
-    if (driven <= 0 && data.job?.distanceKm) {
-      driven = data.job.distanceKm;
+    if (driven <= 0 && job.distanceKm) {
+      driven = job.distanceKm;
       // Only if we fallback to SCS distance do we need to estimate and subtract ferry distance
       if (usedFerryOrTrainRef.current && startOdometerRef.current !== null) {
         const odomDelta = liveOdometerRef.current - startOdometerRef.current;
-        const pDist = stickyPlannedDistance || data.job?.plannedDistance || 0;
+        const pDist = stickyPlannedDistance || job.plannedDistance || 0;
         if (pDist > 0 && odomDelta >= 0 && odomDelta < pDist) {
           const estFerry = pDist - odomDelta;
           driven = Math.max(0, driven - estFerry);
@@ -792,10 +824,13 @@ export function useAutoJobLogger(enabled = true) {
       plannedKm = pendingJob.plannedDistance;
     }
 
-    const isPassengerJob = Boolean(data.busJob?.active) || (job.cargoId === 'passengers' && (!data.trailer || data.trailer.length === 0));
-    let damagePercent = data.job?.cargoDamageLive || data.job?.cargoDamage || (data.trailer[0]?.damage || 0);
+    const isPassengerJob = (jobTypeRef.current ?? data.jobType) === 'coach';
+    const resolvedCargoType = (!isPassengerJob && job.cargo === 'Passengers' && job.cargoId)
+      ? job.cargoId.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+      : job.cargo;
+    let damagePercent = job.cargoDamageLive || job.cargoDamage || (data.trailer[0]?.damage || 0);
     if (isPassengerJob) {
-      const sat = data.busJob?.passengerSatisfaction ?? (data.job as any)?.passengerSatisfaction;
+      const sat = data.busJob?.passengerSatisfaction ?? (job as any)?.passengerSatisfaction;
       if (sat !== undefined && sat > 0) {
         const satPct = sat <= 1.0 ? sat * 100 : sat;
         damagePercent = Math.max(0, 100 - satPct);
@@ -803,16 +838,14 @@ export function useAutoJobLogger(enabled = true) {
         damagePercent = 0;
       }
     }
-    const durationSeconds = jobStartedAt ? Math.round((Date.now() - new Date(jobStartedAt).getTime()) / 1000) : 0;
+    const resolvedEndIso = jobEndedAt || new Date().toISOString();
+    const durationSeconds = jobStartedAt ? Math.max(0, Math.round((new Date(resolvedEndIso).getTime() - new Date(jobStartedAt).getTime()) / 1000)) : 0;
 
     const finalJobId = jobIdRef.current || lastLoggedJobIdRef.current || jobId;
     if (!finalJobId && !pendingJob && !data.job?.active) {
       return null;
     }
     const safeJobId = finalJobId || crypto.randomUUID();
-    if (!jobIdRef.current) {
-      jobIdRef.current = safeJobId;
-    }
 
     // Cancelled jobs: zero out all financial/performance stats
     if (isCancelled) {
@@ -822,7 +855,7 @@ export function useAutoJobLogger(enabled = true) {
         destination_city: pendingJob?.destination || job.destination,
         planned_distance_km: Math.round(plannedKm),
         distance_km: 0,
-        cargo_type: job.cargo,
+        cargo_type: resolvedCargoType,
         cargo_weight: Number((job.cargoMass / 1000).toFixed(2)),
         fuel_consumed: 0,
         avg_fuel_consumption: 0,
@@ -845,8 +878,8 @@ export function useAutoJobLogger(enabled = true) {
         job_market: job.market || 'freight',
         mp_time_offset: data.game.mpTimeOffset || 0,
         is_special_transport: job.isSpecial || false,
-        delivery_date: new Date().toISOString(),
-        started_at: jobStartedAt || new Date().toISOString(),
+        delivery_date: resolvedEndIso,
+        started_at: jobStartedAt || resolvedEndIso,
         duration_seconds: durationSeconds,
         had_reconnect: wasDisconnectedRef.current,
         reconnect_count: reconnectCountRef.current,
@@ -881,11 +914,11 @@ export function useAutoJobLogger(enabled = true) {
       destination_city: job.destination,
       planned_distance_km: Math.round(plannedKm),
       distance_km: driven > 0 ? Math.round(driven) : 0,
-      cargo_type: job.cargo,
-      cargo_weight: Number((job.cargoMass / 1000).toFixed(2)),
+      cargo_type: resolvedCargoType,
+      cargo_weight: Number(((job.cargoMass || 0) / 1000).toFixed(2)),
       fuel_consumed: Math.round(fuelConsumed),
       avg_fuel_consumption: Number(fuelEconomy.toFixed(2)),
-      income: Math.round(job.income),
+      income: Math.round(job.income || 0),
       revenue: Math.round(job.revenue || job.finalIncome || job.income || 0),
       xp_earned: calculatedXp,
       expenses: Math.round(totalExpenses),
@@ -904,14 +937,14 @@ export function useAutoJobLogger(enabled = true) {
       job_market: job.market || 'freight',
       mp_time_offset: data.game.mpTimeOffset || 0,
       is_special_transport: job.isSpecial || false,
-      delivery_date: new Date().toISOString(),
-      started_at: jobStartedAt || new Date().toISOString(),
+      delivery_date: resolvedEndIso,
+      started_at: jobStartedAt || resolvedEndIso,
       duration_seconds: durationSeconds,
       had_reconnect: wasDisconnectedRef.current,
       reconnect_count: reconnectCountRef.current,
       used_ferry: usedFerryOrTrainRef.current,
     };
-  }, [data, pendingJob, startOdometer, isJobActive, jobId, stickyPlannedDistance, startExpenses, startFuel, finalStatusOverride, jobStartedAt, accumulatedFuel]);
+  }, [data, pendingJob, jobId, stickyPlannedDistance, startExpenses, finalStatusOverride, jobStartedAt, jobEndedAt, accumulatedFuel]);
 
   return {
     telemetryConnected: connected,
@@ -923,7 +956,7 @@ export function useAutoJobLogger(enabled = true) {
     startOdometer,
     drivenDistance,
     stickyPlannedDistance,
-    usedFerryOrTrain: usedFerryOrTrainRef.current,
-    teleportDetected: teleportDetectedRef.current,
+    usedFerryOrTrain,
+    teleportDetected,
   };
 }
